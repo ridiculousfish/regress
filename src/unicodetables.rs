@@ -25389,19 +25389,17 @@ pub(crate) fn script_extensions_value_ranges(
     }
 }
 
-pub(crate) const TO_UPPERCASE: [FoldRange; 202] = [
+pub(crate) const TO_UPPERCASE: [FoldRange; 182] = [
     FoldRange::from(0x61, 26, -32, 1),
     FoldRange::from(0xB5, 1, 743, 1),
     FoldRange::from(0xE0, 23, -32, 1),
     FoldRange::from(0xF8, 7, -32, 1),
     FoldRange::from(0xFF, 1, 121, 1),
     FoldRange::from(0x101, 47, -1, 2),
-    FoldRange::from(0x131, 1, -232, 1),
     FoldRange::from(0x133, 5, -1, 2),
     FoldRange::from(0x13A, 15, -1, 2),
     FoldRange::from(0x14B, 45, -1, 2),
     FoldRange::from(0x17A, 5, -1, 2),
-    FoldRange::from(0x17F, 1, -300, 1),
     FoldRange::from(0x180, 1, 195, 1),
     FoldRange::from(0x183, 3, -1, 2),
     FoldRange::from(0x188, 5, -1, 4),
@@ -25535,17 +25533,11 @@ pub(crate) const TO_UPPERCASE: [FoldRange; 202] = [
     FoldRange::from(0x1F78, 2, 128, 1),
     FoldRange::from(0x1F7A, 2, 112, 1),
     FoldRange::from(0x1F7C, 2, 126, 1),
-    FoldRange::from(0x1F80, 8, 8, 1),
-    FoldRange::from(0x1F90, 8, 8, 1),
-    FoldRange::from(0x1FA0, 8, 8, 1),
     FoldRange::from(0x1FB0, 2, 8, 1),
-    FoldRange::from(0x1FB3, 1, 9, 1),
     FoldRange::from(0x1FBE, 1, -7205, 1),
-    FoldRange::from(0x1FC3, 1, 9, 1),
     FoldRange::from(0x1FD0, 2, 8, 1),
     FoldRange::from(0x1FE0, 2, 8, 1),
     FoldRange::from(0x1FE5, 1, 7, 1),
-    FoldRange::from(0x1FF3, 1, 9, 1),
     FoldRange::from(0x214E, 1, -28, 1),
     FoldRange::from(0x2170, 16, -16, 1),
     FoldRange::from(0x2184, 1, -1, 1),
@@ -25580,18 +25572,6 @@ pub(crate) const TO_UPPERCASE: [FoldRange; 202] = [
     FoldRange::from(0xAB53, 1, -928, 1),
     FoldRange::from(0xAB70, 80, -38864, 1),
     FoldRange::from(0xFF41, 26, -32, 1),
-    FoldRange::from(0x10428, 40, -40, 1),
-    FoldRange::from(0x104D8, 36, -40, 1),
-    FoldRange::from(0x10597, 11, -39, 1),
-    FoldRange::from(0x105A3, 15, -39, 1),
-    FoldRange::from(0x105B3, 7, -39, 1),
-    FoldRange::from(0x105BB, 2, -39, 1),
-    FoldRange::from(0x10CC0, 51, -64, 1),
-    FoldRange::from(0x10D70, 22, -32, 1),
-    FoldRange::from(0x118C0, 32, -32, 1),
-    FoldRange::from(0x16E60, 32, -32, 1),
-    FoldRange::from(0x16EBB, 25, -27, 1),
-    FoldRange::from(0x1E922, 34, -34, 1),
 ];
 
 static BASIC_EMOJI: &[&[u32]; 1400] = &[

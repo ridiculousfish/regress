@@ -3120,6 +3120,43 @@ fn test_high_unicode_folds_to_ascii_tc(tc: TestConfig) {
     tc.test_match_succeeds(r"^\W$", "iu", "\u{0131}");
 }
 
+#[test]
+fn test_legacy_canonicalize() {
+    test_with_configs(|tc| {
+        // Without u/v, Canonicalize uses toUppercase, but a non-ASCII char must not
+        // map to ASCII. U+017F uppercases to 'S', U+0131 to 'I'.
+        tc.test_match_fails(r"ſ", "i", "s");
+        tc.test_match_fails(r"ſ", "i", "S");
+        tc.test_match_fails(r"s", "i", "\u{017F}");
+        tc.test_match_fails(r"S", "i", "\u{017F}");
+        tc.test_match_fails(r"ı", "i", "i");
+        tc.test_match_fails(r"I", "i", "\u{0131}");
+        tc.test_match_fails(r"(s)\1", "i", "s\u{017F}");
+        tc.test_match_fails("(\u{017F})\\1", "i", "\u{017F}S");
+        // With u, simple case folding applies: U+017F folds to 's'; U+0131 doesn't fold.
+        tc.test_match_succeeds(r"ſ", "iu", "s");
+        tc.test_match_fails(r"ı", "iu", "i");
+        tc.test_match_succeeds(r"(s)\1", "iu", "s\u{017F}");
+
+        // toUppercase is the full mapping. U+1F80 has simple uppercase U+1F88, but
+        // its full uppercase is two characters, so it does not canonicalize.
+        tc.test_match_fails(r"ᾀ", "i", "\u{1F88}");
+        tc.test_match_fails(r"ᾈ", "i", "\u{1F80}");
+        tc.test_match_fails(r"ᾳ", "i", "\u{1FBC}");
+        tc.test_match_succeeds(r"ᾀ", "iu", "\u{1F88}");
+
+        // Only UTF-16 code units canonicalize; supplementary chars never fold without u.
+        tc.test_match_fails("\u{10428}", "i", "\u{10400}");
+        tc.test_match_fails("\u{10400}", "i", "\u{10428}");
+        tc.test_match_succeeds("\u{10428}", "iu", "\u{10400}");
+
+        // Ordinary non-ASCII mappings still apply.
+        tc.test_match_succeeds(r"µ", "i", "\u{039C}");
+        tc.test_match_succeeds(r"ÿ", "i", "\u{0178}");
+        tc.test_match_succeeds(r"ā", "i", "\u{0100}");
+    })
+}
+
 // Regression test for the case where a non-capturing group precedes the named groups,
 // which could cause off-by-one errors in group index tracking.
 #[test]
