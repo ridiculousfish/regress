@@ -2,7 +2,7 @@ use codegen::Scope;
 use std::{fs::OpenOptions, io::Write};
 use ucd_parse::{
     CaseFold, Codepoints, CoreProperty, DerivedNormalizationProperty, EmojiProperty, Property,
-    PropertyValueAlias, Script, ScriptExtension, UnicodeData,
+    PropertyValueAlias, Script, ScriptExtension, SpecialCaseMapping, UnicodeData,
     extracted::{DerivedBinaryProperties, DerivedGeneralCategory},
     parse,
 };
@@ -37,6 +37,7 @@ pub(crate) struct GenUnicode {
     pub(crate) derived_binary_properties: Vec<DerivedBinaryProperties>,
     pub(crate) derived_normalization_properties: Vec<DerivedNormalizationProperty>,
     pub(crate) data: Vec<UnicodeData>,
+    pub(crate) special_casing: Vec<SpecialCaseMapping>,
 }
 
 fn main() {
@@ -57,6 +58,7 @@ fn main() {
         derived_normalization_properties: parse(UCD_PATH)
             .expect("could not parse DerivedNormalizationProps.txt"),
         data: parse(UCD_PATH).expect("could not parse UnicodeData.txt"),
+        special_casing: parse(UCD_PATH).expect("could not parse SpecialCasing.txt"),
     };
 
     let file_unicode_tables_path = "../src/unicodetables.rs";
