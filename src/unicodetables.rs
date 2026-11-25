@@ -25389,7 +25389,7 @@ pub(crate) fn script_extensions_value_ranges(
     }
 }
 
-pub(crate) const TO_UPPERCASE: [FoldRange; 182] = [
+pub(crate) const LEGACY_CANONICALIZE: [FoldRange; 182] = [
     FoldRange::from(0x61, 26, -32, 1),
     FoldRange::from(0xB5, 1, 743, 1),
     FoldRange::from(0xE0, 23, -32, 1),
