@@ -6,7 +6,7 @@ impl GenUnicode {
     /// Generate the table for [Canonicalize] without the u or v flags.
     ///
     /// [Canonicalize]: https://tc39.es/ecma262/#sec-runtime-semantics-canonicalize-ch
-    pub(crate) fn generate_uppercase(&mut self) {
+    pub(crate) fn generate_legacy_canonicalize(&mut self) {
         // Skip multi-character uppercases, like ß -> SS.
         let multi_char_uppercase: HashSet<u32> = self
             .special_casing
@@ -56,7 +56,7 @@ impl GenUnicode {
         }
 
         self.scope.raw(format!(
-            "pub(crate) const TO_UPPERCASE: [FoldRange; {}] = [\n    {}\n];",
+            "pub(crate) const LEGACY_CANONICALIZE: [FoldRange; {}] = [\n    {}\n];",
             delta_blocks.len(),
             lines.join("\n    ")
         ));

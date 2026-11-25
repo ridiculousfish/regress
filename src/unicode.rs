@@ -1,6 +1,6 @@
 use crate::codepointset::{CodePointSet, Interval};
 use crate::unicodetables::{
-    FOLDS, TO_UPPERCASE, binary_property_ranges, general_category_property_value_ranges,
+    FOLDS, LEGACY_CANONICALIZE, binary_property_ranges, general_category_property_value_ranges,
     script_extensions_value_ranges, script_value_ranges, string_property_sets,
     unicode_property_binary_from_str, unicode_property_value_general_category_from_str,
     unicode_property_value_script_from_str, unicode_string_property_from_str,
@@ -144,7 +144,7 @@ pub(crate) fn fold_code_point(cu: u32, unicode: bool) -> u32 {
     if unicode {
         return fold(cu);
     }
-    uppercase(cu)
+    canonicalize_legacy(cu)
 }
 
 pub fn fold(cu: u32) -> u32 {
@@ -169,8 +169,8 @@ pub fn fold(cu: u32) -> u32 {
     }
 }
 
-fn uppercase(cu: u32) -> u32 {
-    let searched = TO_UPPERCASE.binary_search_by(|fr| {
+fn canonicalize_legacy(cu: u32) -> u32 {
+    let searched = LEGACY_CANONICALIZE.binary_search_by(|fr| {
         if fr.first() > cu {
             Ordering::Greater
         } else if fr.last() < cu {
@@ -181,9 +181,9 @@ fn uppercase(cu: u32) -> u32 {
     });
     if let Ok(index) = searched {
         let fr: &FoldRange = if cfg!(feature = "prohibit-unsafe") {
-            TO_UPPERCASE.get(index).expect("Invalid index")
+            LEGACY_CANONICALIZE.get(index).expect("Invalid index")
         } else {
-            unsafe { TO_UPPERCASE.get_unchecked(index) }
+            unsafe { LEGACY_CANONICALIZE.get_unchecked(index) }
         };
         fr.apply(cu)
     } else {
@@ -300,13 +300,13 @@ pub fn unfold_char(c: u32) -> Vec<u32> {
     res
 }
 
-pub(crate) fn unfold_uppercase_char(c: u32) -> Vec<u32> {
+pub(crate) fn unfold_legacy_char(c: u32) -> Vec<u32> {
     let mut res = vec![c];
-    let fcp = uppercase(c);
+    let fcp = canonicalize_legacy(c);
     if fcp != c {
         res.push(fcp);
     }
-    for tr in TO_UPPERCASE.iter() {
+    for tr in LEGACY_CANONICALIZE.iter() {
         if !tr.transformed_to().contains(fcp) {
             continue;
         }
@@ -330,7 +330,7 @@ pub(crate) fn expand_code_point(c: u32, icase: bool, unicode: bool) -> Vec<u32> 
     } else if unicode {
         unfold_char(c)
     } else {
-        unfold_uppercase_char(c)
+        unfold_legacy_char(c)
     }
 }
 

@@ -10,9 +10,9 @@ use ucd_parse::{
 mod binary_properties;
 mod case_folding;
 mod general_category_values;
+mod legacy_canonicalize;
 mod scripts;
 mod string_properties;
-mod uppercase;
 
 // Should match unicode.rs.
 const CODE_POINT_BITS: u32 = 20;
@@ -97,7 +97,7 @@ fn main() {
     r#gen.generate_nonascii_folds_to_ascii_word_char();
     r#gen.generate_general_category();
     r#gen.generate_scripts();
-    r#gen.generate_uppercase();
+    r#gen.generate_legacy_canonicalize();
     r#gen.generate_string_properties();
 
     r#gen.scope_tests.import("common", "*");
