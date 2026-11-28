@@ -26,7 +26,7 @@ fn tdfa_matches(prog: &TdfaProgram, input: &str) -> Vec<(usize, usize)> {
 
 fn backtrack_matches(pattern: &str, flags_str: &str, input: &str) -> Vec<(usize, usize)> {
     let re = parse_ir(pattern, flags_str);
-    let cr = crate::backends::emit(&re);
+    let cr = crate::backends::emit(&re).expect("emit failed");
     crate::backends::find::<crate::backends::BacktrackExecutor>(&cr, input, 0)
         .map(|m| (m.range.start, m.range.end))
         .collect()

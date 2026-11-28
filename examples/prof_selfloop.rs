@@ -18,7 +18,7 @@ fn main() {
     let pattern = r"(?:(\d)(\d)(\d))*";
     let flags = regress::Flags::from("");
     let ire = backends::try_parse(pattern.chars().map(u32::from), flags).unwrap();
-    let cr: CompiledRegex = backends::emit(&ire);
+    let cr: CompiledRegex = backends::emit(&ire).expect("emit failed");
     let nfa = Nfa::try_from_unanchored(&ire).unwrap();
     let mut raw_tdfa = Tdfa::try_from(&nfa).unwrap();
     raw_tdfa.optimize();

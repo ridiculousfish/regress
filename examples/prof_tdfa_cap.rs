@@ -6,7 +6,7 @@ fn main() {
     let iters: usize = std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(2000);
     let pattern = std::env::args().nth(2).unwrap_or_else(|| r"(\w+)".into());
 
-    let haystack = include_str!("/home/peter/github/regress/examples/data/sherlock.txt");
+    let haystack = include_str!("data/sherlock.txt");
     let flags = regress::Flags::default();
     let mut ire = backends::try_parse(pattern.chars().map(u32::from), flags).unwrap();
     backends::optimize(&mut ire);

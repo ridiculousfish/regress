@@ -117,7 +117,7 @@ fn main() {
                 continue;
             }
         };
-        let cr: CompiledRegex = backends::emit(&ire);
+        let cr: CompiledRegex = backends::emit(&ire).expect("emit failed");
         // Executors do single-pass unanchored search; build the unanchored
         // automaton (implicit lazy `MatchAny*?` prefix).
         let nfa = Nfa::try_from_unanchored(&ire).ok();

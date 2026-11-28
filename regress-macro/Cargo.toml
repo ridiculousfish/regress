@@ -13,7 +13,7 @@ proc-macro = true
 [dependencies]
 # Exact-version pin: the generated code links against `regress::__codegen`,
 # which is doc(hidden) and semver-exempt — emitter and runtime must agree.
-regress = { path = "..", version = "=0.11.1", features = ["codegen"] }
+regress = { path = "..", version = "=0.12.0", features = ["codegen"] }
 syn = { version = "2", default-features = false, features = ["parsing", "proc-macro", "printing"] }
 proc-macro2 = "1"
 
@@ -24,7 +24,7 @@ tdfa-jit = ["regress/tdfa-jit"]
 
 [dev-dependencies]
 # The integration tests link generated code against the same regress.
-regress = { path = "..", version = "=0.11.1", features = ["codegen"] }
+regress = { path = "..", version = "=0.12.0", features = ["codegen"] }
 trybuild = "1"
 # Reference engine for the `aot_bench` example only; dev-only, path points
 # outside the repo so its own cargo workspace doesn't collide with ours (same

@@ -160,7 +160,7 @@ macro_rules! bench_case {
         let flags = regress::Flags::from($flags);
         let mut ire = backends::try_parse($pattern.chars().map(u32::from), flags).expect("parse");
         backends::optimize(&mut ire);
-        let cr: CompiledRegex = backends::emit(&ire);
+        let cr: CompiledRegex = backends::emit(&ire).expect("emit failed");
         let nfa = Nfa::try_from_unanchored(&ire).ok();
         let tdfa = TdfaProgram::try_from_ir(&ire).ok();
         let rx = regex::RegexBuilder::new($pattern)
@@ -256,7 +256,7 @@ macro_rules! bench_case_captures {
         let flags = regress::Flags::from($flags);
         let mut ire = backends::try_parse($pattern.chars().map(u32::from), flags).expect("parse");
         backends::optimize(&mut ire);
-        let cr: CompiledRegex = backends::emit(&ire);
+        let cr: CompiledRegex = backends::emit(&ire).expect("emit failed");
         let nfa = Nfa::try_from_unanchored(&ire).ok();
         let tdfa = TdfaProgram::try_from_ir(&ire).ok();
         let rx = regex::RegexBuilder::new($pattern)

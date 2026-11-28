@@ -91,7 +91,7 @@ fn build_test_artifacts(
     if !flags.no_opt {
         backends::optimize(&mut ire);
     }
-    let cr = backends::emit(&ire);
+    let cr = backends::emit(&ire).expect("emit failed");
 
     if !matches!(backend, Backend::Tnfa | Backend::Tdfa) {
         return (cr, None, None);

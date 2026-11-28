@@ -227,7 +227,7 @@ fn main() {
         // Optimize the IR once (lowers literal runs to `ByteSequence`, etc.) so
         // every backend — and the TDFA prefilter in particular — sees literals.
         backends::optimize(&mut ire);
-        let cr: CompiledRegex = backends::emit(&ire);
+        let cr: CompiledRegex = backends::emit(&ire).expect("emit failed");
         // Single-pass unanchored search (implicit lazy `MatchAny*?` prefix).
         let nfa = Nfa::try_from_unanchored(&ire).ok();
         // The TDFA column drives the automaton via a `TdfaProgram`, which uses a
@@ -380,7 +380,7 @@ fn capture_showcase(haystack: &str, selected: &impl Fn(&str) -> bool) {
             }
         };
         backends::optimize(&mut ire);
-        let cr: CompiledRegex = backends::emit(&ire);
+        let cr: CompiledRegex = backends::emit(&ire).expect("emit failed");
         let nfa = Nfa::try_from_unanchored(&ire).ok();
         let tdfa = TdfaProgram::try_from_ir(&ire).ok();
         let rx = regex::RegexBuilder::new(pattern)

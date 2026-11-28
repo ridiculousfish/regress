@@ -68,6 +68,29 @@ where
     })
 }
 
+/// Anchored variant of [`next_match_single_pass`] for `MatchProducer::match_at`.
+///
+/// The wrapped automata are unanchored, so run the same single pass from `pos`
+/// and keep the result only if it starts exactly at `pos`. This is exact: the
+/// leftmost match at or after `pos` starts at `pos` iff some match starts
+/// there, and it is then the highest-priority match at that start. A miss may
+/// scan past `pos` before rejecting.
+#[inline]
+fn match_at_single_pass<'t, F>(
+    input: Utf8Input<'t>,
+    group_names: &[Box<str>],
+    pos: <Utf8Input<'t> as InputIndexer>::Position,
+    exec: F,
+) -> Option<Match>
+where
+    F: FnMut(&[u8], usize) -> Option<nfa_backend::NfaMatch>,
+{
+    let offset = input.pos_to_offset(pos);
+    let mut next_start = None;
+    let m = next_match_single_pass(input, group_names, pos, &mut next_start, exec)?;
+    (m.range.start == offset).then_some(m)
+}
+
 /// NFA-backed executor. Source = `Nfa`.
 #[derive(Debug)]
 pub struct NfaExecutor<'r, 't> {
@@ -90,6 +113,12 @@ impl<'r, 't> MatchProducer for NfaExecutor<'r, 't> {
         let nfa = self.nfa;
         let names = nfa.group_names();
         next_match_single_pass(self.input, names, pos, next_start, |full, start| {
+            nfa_backend::execute(nfa, full, start)
+        })
+    }
+    fn match_at(&mut self, pos: Self::Position) -> Option<Match> {
+        let nfa = self.nfa;
+        match_at_single_pass(self.input, nfa.group_names(), pos, |full, start| {
             nfa_backend::execute(nfa, full, start)
         })
     }
@@ -148,6 +177,20 @@ impl<'r, 't> MatchProducer for TdfaExecutor<'r, 't> {
             Some(nfa_backend::NfaMatch { range: m.range, captures })
         })
     }
+
+    fn match_at(&mut self, pos: Self::Position) -> Option<Match> {
+        let program = self.program;
+        let scratch = &mut self.scratch;
+        match_at_single_pass(self.input, program.group_names(), pos, |full, start| {
+            let m = program.find_at(full, start, scratch)?;
+            let captures = scratch
+                .norm_buf
+                .chunks_exact(2)
+                .map(|c| if c[0] == usize::MAX { None } else { Some(c[0]..c[1]) })
+                .collect();
+            Some(nfa_backend::NfaMatch { range: m.range, captures })
+        })
+    }
 }
 
 impl<'r, 't> Executor<'r, 't> for TdfaExecutor<'r, 't> {
@@ -192,6 +235,20 @@ impl<'r, 't> MatchProducer for TdfaJitExecutor<'r, 't> {
         let names = program.group_names();
         let scratch = &mut self.scratch;
         next_match_single_pass(self.input, names, pos, next_start, |full, start| {
+            let m = program.find_at(full, start, scratch)?;
+            let captures = scratch
+                .norm_buf
+                .chunks_exact(2)
+                .map(|c| if c[0] == usize::MAX { None } else { Some(c[0]..c[1]) })
+                .collect();
+            Some(nfa_backend::NfaMatch { range: m.range, captures })
+        })
+    }
+
+    fn match_at(&mut self, pos: Self::Position) -> Option<Match> {
+        let program = self.program;
+        let scratch = &mut self.scratch;
+        match_at_single_pass(self.input, program.group_names(), pos, |full, start| {
             let m = program.find_at(full, start, scratch)?;
             let captures = scratch
                 .norm_buf
