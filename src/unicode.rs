@@ -191,6 +191,40 @@ fn uppercase(cu: u32) -> u32 {
     }
 }
 
+/// Add to `recv` the code points of `first..=last` that `fr` transforms, each
+/// moved by `shift`: by the transform's delta for what they fold to, by zero
+/// for themselves. `first..=last` must be within the transform's range.
+///
+/// The code points a transform changes are evenly spaced, so they are added
+/// as one interval where the spacing is one, and not at all where the set
+/// already holds the interval they span. A set of few, long intervals (a
+/// complemented class, say) then costs by the transforms it overlaps, not by
+/// the code points they change.
+fn add_transformed(fr: &FoldRange, first: u32, last: u32, shift: i32, recv: &mut CodePointSet) {
+    debug_assert!(fr.first() <= first && last <= fr.last());
+    // The first and last code points of the range that transform.
+    let modulo = fr.predicate_mask() + 1;
+    let first = first + (modulo - (first - fr.first()) % modulo) % modulo;
+    if first > last {
+        return;
+    }
+    let last = last - (last - first) % modulo;
+    let moved = Interval {
+        first: (first as i32 + shift) as u32,
+        last: (last as i32 + shift) as u32,
+    };
+    if recv.contains_interval(moved) {
+        return;
+    }
+    if modulo == 1 {
+        recv.add(moved);
+        return;
+    }
+    for cp in (moved.first..=moved.last).step_by(modulo as usize) {
+        recv.add_one(cp);
+    }
+}
+
 // Add all folded characters in the given interval to the given code point set.
 // This skips characters which fold to themselves.
 fn fold_interval(iv: Interval, recv: &mut CodePointSet) {
@@ -211,28 +245,7 @@ fn fold_interval(iv: Interval, recv: &mut CodePointSet) {
         // Find the (inclusive) range of our interval that this transform covers.
         let first_trans = core::cmp::max(fr.first(), iv.first);
         let last_trans = core::cmp::min(fr.last(), iv.last);
-
-        let modulo = fr.predicate_mask() + 1;
-        if modulo == 1 {
-            // Optimization: when modulo is 1, every character in range gets transformed
-            for cu in first_trans..(last_trans + 1) {
-                let cs = fr.add_delta(cu);
-                if cs != cu {
-                    recv.add_one(cs);
-                }
-            }
-        } else {
-            // Optimization: walk by modulo amount instead of checking every character
-            let offset_start = first_trans - fr.first();
-            let start_aligned = first_trans + ((modulo - (offset_start % modulo)) % modulo);
-
-            let mut cu = start_aligned;
-            while cu <= last_trans {
-                let cs = fr.add_delta(cu);
-                recv.add_one(cs);
-                cu += modulo;
-            }
-        }
+        add_transformed(fr, first_trans, last_trans, fr.delta(), recv);
     }
 }
 
@@ -242,34 +255,14 @@ fn unfold_interval(iv: Interval, recv: &mut CodePointSet) {
     // Note: We still need to check all ranges because the relationship between
     // transformed_from and transformed_to intervals can be complex
     for tr in FOLDS.iter() {
-        if !iv.overlaps(tr.transformed_to()) {
+        let to = tr.transformed_to();
+        if !iv.overlaps(to) {
             continue;
         }
-
-        let modulo = tr.predicate_mask() + 1;
-        let first_source = tr.first();
-        let last_source = tr.last();
-
-        let mut process_cp = |cp| {
-            let tcp = tr.apply(cp);
-            if tcp != cp && iv.contains(tcp) {
-                recv.add_one(cp);
-            }
-        };
-
-        if modulo == 1 {
-            // Optimization: when modulo is 1, every character in range gets transformed
-            for cp in first_source..(last_source + 1) {
-                process_cp(cp);
-            }
-        } else {
-            // Walk by modulo amount instead of checking every character
-            let mut cp = first_source;
-            while cp <= last_source {
-                process_cp(cp);
-                cp += modulo;
-            }
-        }
+        // The (inclusive) range of the transform's sources that it moves into our interval.
+        let first_source = (core::cmp::max(to.first, iv.first) as i32 - tr.delta()) as u32;
+        let last_source = (core::cmp::min(to.last, iv.last) as i32 - tr.delta()) as u32;
+        add_transformed(tr, first_source, last_source, 0, recv);
     }
 }
 
@@ -554,6 +547,26 @@ mod tests {
                 from = last;
             }
         }
+    }
+
+    #[test]
+    fn test_add_icase_code_points_cost() {
+        // The complement of white space: eleven intervals that hold all a
+        // transform changes and all it changes them to. Folding it adds
+        // nothing, and must not cost an add for each of those code points.
+        let mut spaces = CodePointSet::new();
+        for iv in crate::charclasses::WHITESPACE
+            .iter()
+            .chain(crate::charclasses::LINE_TERMINATOR.iter())
+        {
+            spaces.add(*iv);
+        }
+        let input = spaces.inverted();
+        let before = crate::codepointset::ADDS.get();
+        let folded = add_icase_code_points(input.clone());
+        let adds = crate::codepointset::ADDS.get() - before;
+        assert_eq!(folded, input);
+        assert!(adds < FOLDS.len(), "{adds} adds");
     }
 
     #[test]

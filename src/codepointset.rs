@@ -112,6 +112,13 @@ pub struct CodePointSet {
     ivs: Vec<Interval>,
 }
 
+#[cfg(test)]
+std::thread_local! {
+    /// How many times `CodePointSet::add` ran on this thread, for a test of
+    /// what an operation on a set costs.
+    pub(crate) static ADDS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
 /// A set of code points stored via as disjoint, non-abutting, sorted intervals.
 impl CodePointSet {
     pub fn new() -> CodePointSet {
@@ -137,6 +144,13 @@ impl CodePointSet {
         interval_contains(&self.ivs, cp)
     }
 
+    /// Return whether the set contains every code point of `iv`.
+    pub(crate) fn contains_interval(&self, iv: Interval) -> bool {
+        self.ivs
+            .binary_search_by(|x| x.compare(iv.first))
+            .is_ok_and(|idx| iv.last <= self.ivs[idx].last)
+    }
+
     #[inline]
     fn assert_is_well_formed(&self) {
         if cfg!(debug_assertions) {
@@ -160,6 +174,9 @@ impl CodePointSet {
 
     /// Add an interval of code points to the set.
     pub fn add(&mut self, new_iv: Interval) {
+        #[cfg(test)]
+        ADDS.set(ADDS.get() + 1);
+
         // Find the mergeable subarray, that is, the range of intervals that intersect
         // or abut new_iv.
         let mergeable = self.ivs.equal_range_by(|iv| iv.mergecmp(new_iv));
