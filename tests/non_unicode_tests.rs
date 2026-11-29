@@ -1,0 +1,201 @@
+//! Raw code unit tests for non-`u` mode, against UCS-2 input.
+//!
+//! Patterns and inputs are written as `u16` units so lone surrogates and
+//! split pairs can be expressed, which `&str`-based tests cannot do. Expected
+//! results follow v8.
+
+#![cfg(feature = "utf16")]
+
+use regress::{Range, Regex};
+
+/// Convert a string into UTF-16 code units.
+fn units(s: &str) -> Vec<u16> {
+    s.encode_utf16().collect()
+}
+
+/// Return pattern text, escaping each unit as `\uXXXX`.
+fn esc(us: &[u16]) -> String {
+    us.iter().map(|u| format!("\\u{u:04X}")).collect()
+}
+
+/// Compile a pattern given as UTF-16 units, passing each unit through
+/// unjoined.
+fn compile(pattern: &[u16], flags: &str) -> Result<Regex, regress::Error> {
+    Regex::from_unicode(pattern.iter().map(|&u| u32::from(u)), flags)
+}
+
+fn re(pattern: &[u16], flags: &str) -> Regex {
+    compile(pattern, flags).unwrap_or_else(|e| panic!("{pattern:x?} /{flags}: {e:?}"))
+}
+
+/// First match of `pattern` in `input`. Without `u` the input is UCS-2,
+/// with `u` UTF-16.
+fn find(pattern: &[u16], flags: &str, input: &[u16]) -> Option<Range> {
+    let r = re(pattern, flags);
+    if flags.contains('u') {
+        r.find_from_utf16(input, 0).next().map(|m| m.range())
+    } else {
+        r.find_from_ucs2(input, 0).next().map(|m| m.range())
+    }
+}
+
+/// U+1F996 T-REX, a surrogate pair in UTF-16.
+const T_REX: [u16; 2] = [0xD83E, 0xDD96];
+
+const KELVIN: u16 = 0x212A;
+const LONG_S: u16 = 0x017F;
+
+// /i classes must use the non-u Canonicalize, under which U+212A and
+// U+017F fold to nothing in ASCII.
+
+#[test]
+#[ignore = "non-u /i classes use Unicode simple case folding"]
+fn icase_class_does_not_fold_kelvin_or_long_s_without_u() {
+    for pat in [r"[a-z]", r"[k]", r"[s]", r"\w"] {
+        for c in [KELVIN, LONG_S] {
+            assert_eq!(find(&units(pat), "i", &[c]), None, "/{pat}/i on {c:#x}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "non-u /i classes use Unicode simple case folding"]
+fn icase_non_word_matches_kelvin_and_long_s_without_u() {
+    for c in [KELVIN, LONG_S] {
+        assert_eq!(find(&units(r"\W"), "i", &[c]), Some(0..1), "on {c:#x}");
+    }
+}
+
+#[test]
+fn icase_class_folds_kelvin_and_long_s_with_u() {
+    assert_eq!(find(&units(r"[k]"), "iu", &[KELVIN]), Some(0..1));
+    assert_eq!(find(&units(r"[s]"), "iu", &[LONG_S]), Some(0..1));
+    assert_eq!(find(&units(r"\w"), "iu", &[KELVIN]), Some(0..1));
+    assert_eq!(find(&units(r"\W"), "iu", &[KELVIN]), None);
+}
+
+#[test]
+fn icase_single_char_does_not_fold_kelvin_without_u() {
+    assert_eq!(find(&units("k"), "i", &[KELVIN]), None);
+    assert_eq!(find(&units("s"), "i", &[LONG_S]), None);
+}
+
+// Without u, \u{...} is the identity escape `u` plus a quantifier.
+
+#[test]
+#[ignore = "\\u{...} parsed as a code point escape without u"]
+fn brace_escape_is_quantified_u_without_u() {
+    for flags in ["", "i"] {
+        let p = units(r"^\u{2}$");
+        assert_eq!(find(&p, flags, &units("uu")), Some(0..2), "/{flags}");
+        assert_eq!(find(&p, flags, &[0x2]), None, "/{flags}");
+    }
+}
+
+#[test]
+fn brace_escape_is_code_point_with_u() {
+    assert_eq!(find(&units(r"^\u{2}$"), "u", &[0x2]), Some(0..1));
+    assert_eq!(find(&units(r"^\u{1F996}$"), "u", &T_REX), Some(0..2));
+}
+
+// Without u, an escaped surrogate pair is two separate units.
+
+#[test]
+#[ignore = "escaped surrogate pairs are joined without u"]
+fn escaped_surrogate_pair_matches_units_without_u() {
+    for flags in ["", "i"] {
+        let p = units(&esc(&T_REX));
+        assert_eq!(find(&p, flags, &T_REX), Some(0..2), "/{flags}");
+    }
+}
+
+#[test]
+#[ignore = "escaped surrogate pairs are joined without u"]
+fn quantifier_after_escaped_pair_repeats_low_surrogate_without_u() {
+    let p = units(&format!("{}+", esc(&T_REX)));
+    assert_eq!(find(&p, "", &[0xD83E, 0xDD96, 0xDD96]), Some(0..3));
+}
+
+#[test]
+#[ignore = "escaped surrogate pairs are joined without u"]
+fn escaped_pair_in_class_is_two_units_without_u() {
+    let p = units(&format!("^[{}]$", esc(&T_REX)));
+    assert_eq!(find(&p, "", &[0xDD96]), Some(0..1));
+    assert_eq!(find(&p, "", &T_REX), None);
+}
+
+#[test]
+fn raw_surrogate_pair_is_two_units_without_u() {
+    let p = [0xD83E, 0xDD96, u16::from(b'+')];
+    assert_eq!(find(&p, "", &[0xD83E, 0xDD96, 0xDD96]), Some(0..3));
+}
+
+#[test]
+fn escaped_surrogate_pair_is_one_code_point_with_u() {
+    let p = units(&format!("^{}+$", esc(&T_REX)));
+    assert_eq!(find(&p, "u", &[0xD83E, 0xDD96, 0xD83E, 0xDD96]), Some(0..4));
+}
+
+#[test]
+fn lone_surrogates_match_without_u() {
+    assert_eq!(find(&units(&esc(&[0xDD96])), "", &T_REX), Some(1..2));
+    assert_eq!(find(&[0xD83E], "", &T_REX), Some(0..1));
+}
+
+// A raw surrogate pair in a group name denotes one code point, in
+// every mode.
+
+/// `(?<𝒜>a)` with 𝒜 (U+1D49C) written as raw units.
+fn named_group_with_raw_pair() -> Vec<u16> {
+    let mut p = units("(?<");
+    p.extend([0xD835, 0xDC9C]);
+    p.extend(units(">a)"));
+    p
+}
+
+#[test]
+#[ignore = "raw surrogate pair in group name rejected without u"]
+fn raw_pair_in_group_name_without_u() {
+    let r = re(&named_group_with_raw_pair(), "");
+    let m = r.find_from_ucs2(&units("a"), 0).next().unwrap();
+    assert_eq!(m.named_group("𝒜"), Some(0..1));
+}
+
+#[test]
+#[ignore = "no adapter joins raw surrogate pairs in u-mode patterns"]
+fn raw_pair_in_group_name_with_u() {
+    let r = re(&named_group_with_raw_pair(), "u");
+    let m = r.find_from_utf16(&units("a"), 0).next().unwrap();
+    assert_eq!(m.named_group("𝒜"), Some(0..1));
+}
+
+#[test]
+fn astral_code_point_in_group_name_with_u() {
+    let r = Regex::from_unicode("(?<𝒜>a)".chars().map(u32::from), "u").unwrap();
+    let m = r.find_from_utf16(&units("a"), 0).next().unwrap();
+    assert_eq!(m.named_group("𝒜"), Some(0..1));
+}
+
+// Only lookaheads are quantifiable; \b and \B are not.
+
+#[test]
+#[ignore = "quantified \\b and \\B accepted"]
+fn quantified_word_boundary_is_error_without_u() {
+    for pat in [r"\b+", r"\b{2}", r"\B+", r"\B*", r"a\b?"] {
+        assert!(compile(&units(pat), "").is_err(), "/{pat}/ compiled");
+    }
+}
+
+#[test]
+#[ignore = "quantified \\b and \\B accepted"]
+fn quantified_word_boundary_is_error_with_u() {
+    for pat in [r"\b+", r"\b{2}", r"\B+", r"\B*", r"a\b?"] {
+        assert!(compile(&units(pat), "u").is_err(), "/{pat}/u compiled");
+    }
+}
+
+#[test]
+fn quantified_lookahead_is_allowed_without_u() {
+    assert_eq!(find(&units(r"(?=a)+a"), "", &units("a")), Some(0..1));
+    assert!(compile(&units(r"(?=a)+"), "u").is_err());
+}
