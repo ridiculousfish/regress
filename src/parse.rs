@@ -7,7 +7,7 @@ use crate::{
     ir,
     types::{
         BracketContents, CaptureGroupID, CaptureGroupName, CharacterClassType, MAX_CAPTURE_GROUPS,
-        MAX_LOOPS, MAX_NESTING_DEPTH,
+        MAX_CLASS_SIZE, MAX_LOOPS, MAX_NESTING_DEPTH,
     },
     unicode::{
         self, PropertyEscapeKind, unicode_property_from_str, unicode_property_name_from_str,
@@ -371,6 +371,20 @@ fn make_cat(nodes: ir::NodeList) -> ir::Node {
     }
 }
 
+/// What the node of a class holds: the intervals of its code point set, and
+/// the code points of its strings. A character is nothing.
+fn set_size(node: &ir::Node) -> usize {
+    match node {
+        ir::Node::Bracket(contents) => contents.cps.intervals().len(),
+        ir::Node::StringSet { alternatives, .. } => {
+            alternatives.iter().map(|s| s.len().max(1)).sum()
+        }
+        ir::Node::Cat(nodes) => nodes.iter().map(set_size).sum(),
+        ir::Node::Alt(left, right) => set_size(left) + set_size(right),
+        _ => 0,
+    }
+}
+
 /// The alternation of `nodes`, in their order, as a balanced tree.
 ///
 /// An alternation tries its left side and then its right, so it tries its
@@ -509,12 +523,24 @@ where
 
     /// Current recursion nesting depth.
     depth: u32,
+
+    /// What the classes and escapes parsed so far hold (see `MAX_CLASS_SIZE`).
+    class_size: usize,
 }
 
 impl<I> Parser<I>
 where
     I: Iterator<Item = u32> + Clone,
 {
+    /// Count `size` more held by the pattern's classes, up to `MAX_CLASS_SIZE`.
+    fn count_class_size(&mut self, size: usize) -> Result<(), Error> {
+        self.class_size = self.class_size.saturating_add(size);
+        if self.class_size > MAX_CLASS_SIZE {
+            return error("Character class size limit exceeded");
+        }
+        Ok(())
+    }
+
     /// Consume a character, returning it.
     fn consume<C: Into<u32>>(&mut self, c: C) -> u32 {
         let nc = self.input.next();
@@ -607,6 +633,8 @@ where
             let start_group = self.group_count;
             let mut start_offset = result.len();
             let mut quantifier_allowed = true;
+            // Whether the atom is a class, counted by the set it ends up as.
+            let mut holds_set = false;
 
             let nc = self.peek();
             if nc.is_none() {
@@ -761,6 +789,7 @@ where
 
                 // CharacterClass :: ClassContents :: ClassSetExpression
                 '[' if self.flags.unicode_sets => {
+                    holds_set = true;
                     self.consume('[');
                     let negate_set = self.try_consume('^');
                     let mut class_set = self.consume_class_set_expression()?;
@@ -771,6 +800,7 @@ where
                 }
 
                 '[' => {
+                    holds_set = true;
                     result.push(self.consume_bracket()?);
                 }
 
@@ -801,6 +831,10 @@ where
                     self.consume(c);
                     result.push(self.char_node(c))
                 }
+            }
+
+            if holds_set && let Some(atom) = result.last() {
+                self.count_class_size(set_size(atom))?;
             }
 
             // We just parsed a term; try parsing a quantifier.
@@ -2160,6 +2194,15 @@ where
                     else {
                         break;
                     };
+                    // Counted here, where an atom and an operand of a class
+                    // both come from: an operand costs what it holds even
+                    // if the class it is part of ends up small.
+                    self.count_class_size(match &value {
+                        PropertyEscapeKind::CharacterClass(intervals) => intervals.len(),
+                        PropertyEscapeKind::StringSet(strings) => {
+                            strings.iter().map(|s| s.len().max(1)).sum()
+                        }
+                    })?;
                     return Ok(value);
                 }
                 '=' if name.is_none() => {
@@ -2211,6 +2254,7 @@ where
         group_count_max: 0,
         has_lookbehind: false,
         depth: 0,
+        class_size: 0,
     };
     p.try_parse()
 }

@@ -30,6 +30,14 @@ pub type LargeLoopBoundsID = u32;
 /// This bounds parser recursion to prevent a stack overflow on adversarial input.
 pub const MAX_NESTING_DEPTH: u32 = 256;
 
+/// The most a pattern's classes and property escapes may hold, all together:
+/// the intervals of their code point sets and the code points of their
+/// strings. A property escape counts where it is written, and a class again
+/// by the set it ends up as. A class costs memory and compile time by what it
+/// holds, not by how long it is written (`\p{RGI_Emoji}` is thirteen bytes
+/// and half a megabyte), so this bounds both on adversarial input.
+pub const MAX_CLASS_SIZE: usize = 1 << 16;
+
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum CharacterClassType {
     Digits,

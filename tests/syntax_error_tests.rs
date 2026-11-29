@@ -115,3 +115,36 @@ fn test_invalid_hex_escape() {
     let re = regress::Regex::with_flags(r"\xg1", "").unwrap();
     assert!(re.find("xg1").is_some());
 }
+
+// What a pattern's classes and property escapes hold is bounded, all
+// together: `\p{L}` holds 684 intervals and `\p{RGI_Emoji}` 12,389 code
+// points of strings, so 95 and 5 of them fit and one more does not. A class
+// counts again by the set it ends up as, and its operands count even if that
+// set is small. What is written long and holds little is not counted: escaped
+// characters, and small classes by the ten thousand.
+#[test]
+fn test_excessive_class_size() {
+    const LIMIT: &str = "Character class size limit exceeded";
+    for (atom, flags, fit) in [
+        (r"\p{L}", "u", 95),
+        (r"\P{L}", "iu", 95),
+        (r"[^\p{L}_]", "u", 47),
+        (r"\p{RGI_Emoji}", "v", 5),
+        (r"[\p{RGI_Emoji}--\q{x}]", "v", 2),
+        (r"[\p{L}&&\q{a}]", "v", 95),
+    ] {
+        assert!(
+            regress::Regex::with_flags(&atom.repeat(fit), flags).is_ok(),
+            "{atom} {fit} times"
+        );
+        let over = regress::Regex::with_flags(&atom.repeat(fit + 1), flags);
+        assert!(
+            over.is_err_and(|e| e.text.contains(LIMIT)),
+            "{atom} {} times",
+            fit + 1
+        );
+    }
+    for pattern in [r"\.".repeat(100_000), "[a-c]".repeat(60_000)] {
+        assert!(regress::Regex::new(&pattern).is_ok());
+    }
+}
