@@ -3195,3 +3195,31 @@ fn test_find_from_char_boundaries() {
     // An out-of-range ascii start likewise yields no matches, not a panic.
     assert!(re.find_from_ascii("abc", 4).next().is_none());
 }
+
+// An alternation of very many alternatives compiles, with and without the
+// optimizer, and tries its alternatives in their order: `n1` matches before
+// `n12` and `n12345`, in its own group. Nested one alternative deep at a
+// time, the tree of ten thousand overflowed a 2 MiB stack.
+#[test]
+fn test_many_alternatives() {
+    let pattern = (1..=30_000)
+        .map(|i| format!("(n{i})"))
+        .collect::<Vec<_>>()
+        .join("|");
+    let mut flags = regress::Flags::default();
+    for no_opt in [false, true] {
+        flags.no_opt = no_opt;
+        let re = Regex::with_flags(&pattern, flags).expect("Should compile");
+        let m = re.find("--n12345").expect("Should match");
+        assert_eq!(m.range(), 2..4);
+        let groups: Vec<usize> = (1..=30_000).filter(|&i| m.group(i).is_some()).collect();
+        assert_eq!(groups, [1]);
+        let m = re.find("n29999").expect("Should match");
+        assert_eq!(
+            (m.range(), m.group(2), m.group(29_999)),
+            (0..2, Some(0..2), None)
+        );
+        assert_eq!(re.find("n30000").map(|m| m.group(3)), Some(Some(0..2)));
+        assert!(re.find("n0").is_none());
+    }
+}

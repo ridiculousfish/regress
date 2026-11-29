@@ -371,15 +371,22 @@ fn make_cat(nodes: ir::NodeList) -> ir::Node {
     }
 }
 
-fn make_alt(nodes: ir::NodeList) -> ir::Node {
-    let mut mright = None;
-    for node in nodes.into_iter().rev() {
-        match mright {
-            None => mright = Some(node),
-            Some(right) => mright = Some(ir::Node::Alt(Box::new(node), Box::new(right))),
+/// The alternation of `nodes`, in their order, as a balanced tree.
+///
+/// An alternation tries its left side and then its right, so it tries its
+/// alternatives in the same order however they are nested. Nested one
+/// alternative at a time the tree is as deep as the pattern has alternatives,
+/// and every pass that walks it, and its drop, recurses that deep: ten
+/// thousand alternatives overflowed a 2 MiB stack.
+fn make_alt(mut nodes: ir::NodeList) -> ir::Node {
+    match nodes.len() {
+        0 => ir::Node::Empty,
+        1 => nodes.remove(0),
+        n => {
+            let right = nodes.split_off(n / 2);
+            ir::Node::Alt(Box::new(make_alt(nodes)), Box::new(make_alt(right)))
         }
     }
-    mright.unwrap_or(ir::Node::Empty)
 }
 
 /// \return a CodePointSet for a given character escape (positive or negative).
