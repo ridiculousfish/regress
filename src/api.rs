@@ -156,7 +156,7 @@ pub enum BudgetedMatch {
     Match(Match),
     /// The search completed and there is no match.
     NoMatch,
-    /// The backtracking budget ran out; the answer is unknown.
+    /// The budget ran out; the answer is unknown.
     BudgetExhausted,
 }
 
@@ -459,7 +459,7 @@ impl Regex {
     }
 
     /// Search `text` from byte offset `start`, giving up after `budget`
-    /// backtracks.
+    /// steps.
     ///
     /// A classical backtracker has no bound on the work one search can do —
     /// `/^(a+)+$/` against `"a" * n + "!"` doubles with each added character —
@@ -467,6 +467,15 @@ impl Regex {
     /// to stop. Returns [`BudgetedMatch::BudgetExhausted`] rather than a wrong
     /// `None`, because "I gave up" and "there is no match" call for different
     /// responses from the caller.
+    ///
+    /// A step is an instruction the matcher runs or a backtrack it takes, and
+    /// an instruction that reads many code units at once (a run of a
+    /// one-character loop, a backreference, a long literal) costs a step per
+    /// 16 of them. So the budget bounds the search's time, about in
+    /// proportion, and not only its backtracking: `/(?:(?=a*$)a)*b/` on a
+    /// long run of `a`s backtracks once per character but scans to the end
+    /// each time. A search that matches in one pass over a long subject needs
+    /// a budget in proportion to the subject too.
     ///
     /// The budget is per call; [`Regex::find`] and the iterators are
     /// unaffected and stay unbudgeted.

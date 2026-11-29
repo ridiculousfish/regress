@@ -209,6 +209,63 @@ fn utf16_start_past_the_end_is_no_match() {
     ));
 }
 
+/// The budget counts the work between backtracks too, not only backtracks:
+/// each of these does all of its work in a handful of them, in time that
+/// grows with the subject. Unbudgeted they finish (no match, or a match);
+/// counted by backtracks alone, a budget of 10,000 would let each run on.
+#[test]
+fn forward_work_counts_against_the_budget() {
+    let long = "a".repeat(200_000);
+    for (what, pattern, hay) in [
+        // A million loop iterations, then one backtrack.
+        (
+            "loop iterations",
+            r"^(?:a{100}){2000}b".to_string(),
+            long.clone(),
+        ),
+        // One scan of the subject by a one-character loop, and no backtrack.
+        (
+            "a one-character loop's run",
+            r"^a*$".to_string(),
+            long.clone(),
+        ),
+        // A lookahead that scans to the end at every position.
+        (
+            "scans inside a lookahead",
+            r"^(?:(?=a*$)a)*b".to_string(),
+            "a".repeat(2_000),
+        ),
+        // 199 comparisons of 1,000 code units, then one backtrack.
+        (
+            "backreferences",
+            r"^(a{1000})\1{199}b".to_string(),
+            long.clone(),
+        ),
+        // One comparison of 199,999 bytes.
+        (
+            "a long literal",
+            format!("^(?:x|{}b)", "a".repeat(199_999)),
+            long.clone(),
+        ),
+    ] {
+        let re = Regex::new(&pattern).unwrap();
+        assert!(
+            matches!(
+                re.find_from_budgeted(&hay, 0, 10_000),
+                BudgetedMatch::BudgetExhausted
+            ),
+            "{what}"
+        );
+        assert!(
+            !matches!(
+                re.find_from_budgeted(&hay, 0, 10_000_000),
+                BudgetedMatch::BudgetExhausted
+            ),
+            "{what}"
+        );
+    }
+}
+
 /// A `start` on a low surrogate begins at the pair's high surrogate, as for
 /// the unbudgeted UTF-16 iterator, so half a pair is never matched alone.
 #[cfg(feature = "utf16")]

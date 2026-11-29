@@ -47,6 +47,11 @@ const LOOP1CHAR_CHUNK_ITERS: usize = if cfg!(debug_assertions) {
     u32::MAX as usize / 4
 };
 
+/// How many code units an instruction reads for one step of the budget: a
+/// scan or a comparison goes through this many in about the time one
+/// instruction takes.
+const UNITS_PER_STEP: usize = 16;
+
 /// The code units from `from` to `to`, travelling in direction `Dir`.
 #[inline(always)]
 fn distance<Dir: Direction, P: PositionType>(from: P, to: P) -> usize {
@@ -138,8 +143,10 @@ pub(crate) struct MatchAttempter<'a, Input: InputIndexer> {
     loop1char_ips: &'a [u32],
     bts: Vec<BacktrackInsn<Input>>,
     s: State<Input::Position>,
-    /// Backtracking steps left before this attempter gives up, or `u64::MAX`
-    /// for "unlimited" — the default, and the historical behaviour.
+    /// Steps left before this attempter gives up, or `u64::MAX` for
+    /// "unlimited" — the default, and the historical behaviour. A step is an
+    /// instruction run or a backtrack taken; an instruction that reads many
+    /// code units at once is charged for them (see `charge_units`).
     budget: u64,
     /// Set when [`Self::budget`] ran out during the last attempt, so a caller
     /// can tell "gave up" apart from "no match".
@@ -198,9 +205,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
 
     /// Charge one backtrack against the budget.
     ///
-    /// `false` means the budget is spent and the attempt must unwind. Charged
-    /// on the backtrack path, not the instruction path: forward progress is
-    /// bounded by the subject, only backtracking is not.
+    /// `false` means the budget is spent and the attempt must unwind.
     #[inline(always)]
     fn charge_backtrack(&mut self) -> bool {
         if self.budget == 0 {
@@ -209,6 +214,40 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         }
         self.budget -= 1;
         true
+    }
+
+    /// Charge one instruction against the budget; `false` means it is spent,
+    /// and the caller backtracks, which reports it.
+    ///
+    /// Backtracks alone don't bound a search: the work between two of them
+    /// grows with the subject. `(?:(?=a*$)a)*b` on a run of `a`s scans to
+    /// the end at each position and backtracks once per position, and
+    /// `(?:a{1000}){1000}b` runs a million iterations before its one
+    /// backtrack per start.
+    #[inline(always)]
+    fn charge_insn(&mut self) -> bool {
+        if self.budget == 0 {
+            return false;
+        }
+        self.budget -= 1;
+        true
+    }
+
+    /// Charge an instruction that reads `units` code units at once (a run of
+    /// a 1-char loop, a backreference, a long literal): a step per
+    /// `UNITS_PER_STEP` of them, on top of the instruction's own.
+    #[inline(always)]
+    fn charge_units(&mut self, units: usize) {
+        self.budget = self.budget.saturating_sub((units / UNITS_PER_STEP) as u64);
+    }
+
+    /// The code units a budgeted search may still read at once, so that one
+    /// instruction can't outrun the budget: all of them when it is unlimited.
+    #[inline(always)]
+    fn affordable_units(&self) -> usize {
+        usize::try_from(self.budget)
+            .unwrap_or(usize::MAX)
+            .saturating_mul(UNITS_PER_STEP)
     }
 
     #[inline(always)]
@@ -522,9 +561,13 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         // subtraction here; counting iterations would slow the walk. The walk
         // goes in chunks so that each entry's count fits.
         let mut left = max - min;
-        let mut n = left.min(LOOP1CHAR_CHUNK_ITERS);
+        // A chunk is also no longer than the budget affords, so that a
+        // budgeted search regains control within it.
+        let chunk = LOOP1CHAR_CHUNK_ITERS.min(self.affordable_units().max(1));
+        let mut n = left.min(chunk);
         let (mut start, mut end) =
             Self::with_scm_loop_impl(self.re, input, pos, min, min + n, dir, ip)?;
+        self.charge_units(distance::<Dir, _>(pos, end));
         loop {
             let span = distance::<Dir, _>(start, end);
             debug_assert!(span <= 4 * LOOP1CHAR_CHUNK_ITERS, "Chunk too long");
@@ -542,9 +585,16 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                 return Some(end);
             }
             core::hint::cold_path();
-            n = left.min(LOOP1CHAR_CHUNK_ITERS);
+            if self.budget == 0 {
+                // Spent mid-run: fail, and the backtrack reports it.
+                return None;
+            }
+            n = left
+                .min(LOOP1CHAR_CHUNK_ITERS)
+                .min(self.affordable_units().max(1));
             start = end;
             (_, end) = Self::with_scm_loop_impl(self.re, input, start, 0, n, dir, ip)?;
+            self.charge_units(distance::<Dir, _>(start, end));
         }
     }
 
@@ -564,6 +614,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         ip: IP,
     ) -> Option<Input::Position> {
         let (min_pos, _) = Self::with_scm_loop_impl(self.re, input, pos, min, min, dir, ip)?;
+        self.charge_units(distance::<Dir, _>(pos, min_pos));
         if min < max {
             // Count the iterations the quantifier still allows, or 0 if it is
             // unbounded. The optimizer keeps bounded counts within a u32.
@@ -595,6 +646,8 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         // Copy capture groups, because if the match fails (or if we are inverted)
         // we need to restore these.
         let range = (start_group as usize)..(end_group as usize);
+        // Saving the groups is work beyond an instruction's.
+        self.charge_units(range.len() * UNITS_PER_STEP);
         // TODO: consider retaining storage here?
         // Temporarily defeat backtracking.
         let saved_groups = self.s.groups.iat(range.clone()).to_vec();
@@ -832,6 +885,9 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                     };
                 }
 
+                if !self.charge_insn() {
+                    break 'backtrack;
+                }
                 match re.insns.iat(ip) {
                     &Insn::CharSet { lo, hi } => {
                         let chars = unpack_char_set(lo, hi);
@@ -896,6 +952,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                     }
                     &Insn::ByteSeqN((start, end)) => {
                         let v = re.byte_literal_buffer.iat(start as usize..end as usize);
+                        self.charge_units(v.len());
                         next_or_bt!(input.match_byte_slice(dir, &mut pos, v))
                     }
 
@@ -1026,6 +1083,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                         // Note we may be in the capture group we are examining, e.g. /(abc\1)/.
                         let matched;
                         if let Some(orig_range) = cg.as_range() {
+                            self.charge_units(orig_range.end - orig_range.start);
                             if icase {
                                 matched = matchers::backref_icase(input, dir, orig_range, &mut pos);
                             } else {
