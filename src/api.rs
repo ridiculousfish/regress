@@ -505,6 +505,47 @@ impl Regex {
         run_budgeted(exec, start, budget)
     }
 
+    /// Search `text` from byte offset `start`, asking `check` every `steps`
+    /// steps whether to go on.
+    ///
+    /// The search runs until it has an answer or `check` returns `false`,
+    /// which gives [`BudgetedMatch::BudgetExhausted`]. A budget needs its
+    /// caller to know how many steps a search may take; this holds a search to
+    /// a deadline instead, with `check` reading a clock, however much a step
+    /// costs.
+    ///
+    /// ```rust
+    /// use regress::{BudgetedMatch, Regex};
+    /// use std::time::{Duration, Instant};
+    /// let re = Regex::new(r"^(a+)+$").unwrap();
+    /// let hay = "a".repeat(40) + "!";
+    /// let deadline = Instant::now() + Duration::from_millis(10);
+    /// assert!(matches!(
+    ///     re.find_from_checked(&hay, 0, 10_000, &mut || Instant::now() < deadline),
+    ///     BudgetedMatch::BudgetExhausted
+    /// ));
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// As [`Regex::find_from_budgeted`].
+    pub fn find_from_checked(
+        &self,
+        text: &str,
+        start: usize,
+        steps: u64,
+        check: &mut dyn FnMut() -> bool,
+    ) -> BudgetedMatch {
+        use crate::exec::Executor;
+        assert!(
+            start >= text.len() || text.is_char_boundary(start),
+            "start index is not on a char boundary"
+        );
+        let mut exec = <backends::DefaultExecutor as Executor>::new(&self.cr, text);
+        exec.set_checkpoint(steps, check);
+        run_budgeted(exec, start, steps)
+    }
+
     /// Searches `text`, returning an iterator over non-overlapping matches.
     /// Note that the resulting Iterator borrows both the regex `'r` and the
     /// input string as `'t`.
@@ -723,6 +764,26 @@ impl Regex {
         run_budgeted(exec, input.match_start(start), budget)
     }
 
+    /// Search UTF-16 `text` from code unit index `start`, asking `check`
+    /// every `steps` steps whether to go on. The UTF-16 counterpart of
+    /// [`Regex::find_from_checked`].
+    #[cfg(feature = "utf16")]
+    pub fn find_from_utf16_checked(
+        &self,
+        text: &[u16],
+        start: usize,
+        steps: u64,
+        check: &mut dyn FnMut() -> bool,
+    ) -> BudgetedMatch {
+        let input = Utf16Input::new(text, self.cr.flags.unicode_or_unicode_sets());
+        let mut exec = classicalbacktrack::BacktrackExecutor::new(
+            input,
+            MatchAttempter::new(&self.cr, input.left_end()),
+        );
+        exec.set_checkpoint(steps, check);
+        run_budgeted(exec, input.match_start(start), steps)
+    }
+
     /// Search UCS-2 `text` from code unit index `start`, giving up after
     /// `budget` backtracks. The budgeted counterpart of
     /// [`Regex::find_from_ucs2`]; see [`Regex::find_from_budgeted`] for how
@@ -740,6 +801,26 @@ impl Regex {
             MatchAttempter::new(&self.cr, input.left_end()),
         );
         run_budgeted(exec, start, budget)
+    }
+
+    /// Search UCS-2 `text` from code unit index `start`, asking `check`
+    /// every `steps` steps whether to go on. The UCS-2 counterpart of
+    /// [`Regex::find_from_checked`].
+    #[cfg(feature = "utf16")]
+    pub fn find_from_ucs2_checked(
+        &self,
+        text: &[u16],
+        start: usize,
+        steps: u64,
+        check: &mut dyn FnMut() -> bool,
+    ) -> BudgetedMatch {
+        let input = Ucs2Input::new(text, self.cr.flags.unicode_or_unicode_sets());
+        let mut exec = classicalbacktrack::BacktrackExecutor::new(
+            input,
+            MatchAttempter::new(&self.cr, input.left_end()),
+        );
+        exec.set_checkpoint(steps, check);
+        run_budgeted(exec, start, steps)
     }
 
     /// Replaces the first match of the regex in `text` with the replacement string.

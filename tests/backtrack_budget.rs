@@ -266,6 +266,47 @@ fn forward_work_counts_against_the_budget() {
     }
 }
 
+/// A checkpoint is asked every `steps` steps: while it says to go on the
+/// search gives the answer an unbudgeted one gives, captures included, however
+/// often it is asked; once it says stop, the search is over.
+#[test]
+fn a_checkpoint_decides_when_a_search_stops() {
+    let hay = "x".repeat(600) + " mail bob@example.com ok";
+    for (pattern, flags) in [
+        (r"(\w+)@(\w+)\.com", ""),
+        (r"(?:(?=x*\s)x)*\smail (\w+)", ""),
+        (r"(x+?)\1 mail", ""),
+        (r"(?<=((?:xx)+)\s)MAIL", "i"),
+        (r"^(?:x{3}){200}y", ""),
+    ] {
+        let re = Regex::with_flags(pattern, flags).unwrap();
+        let plain = re.find(&hay).map(|m| (m.range(), m.captures));
+        let mut asked = 0;
+        let checked = re.find_from_checked(&hay, 0, 7, &mut || {
+            asked += 1;
+            true
+        });
+        let checked = match checked {
+            BudgetedMatch::Match(m) => Some((m.range(), m.captures)),
+            BudgetedMatch::NoMatch => None,
+            BudgetedMatch::BudgetExhausted => panic!("{pattern}: gave up"),
+        };
+        assert_eq!(checked, plain, "{pattern}");
+        assert!(asked > 10, "{pattern}: asked {asked} times");
+
+        let mut asked = 0;
+        let stopped = re.find_from_checked(&hay, 0, 7, &mut || {
+            asked += 1;
+            asked < 3
+        });
+        assert!(
+            matches!(stopped, BudgetedMatch::BudgetExhausted),
+            "{pattern}"
+        );
+        assert_eq!(asked, 3, "{pattern}");
+    }
+}
+
 /// A `start` on a low surrogate begins at the pair's high surrogate, as for
 /// the unbudgeted UTF-16 iterator, so half a pair is never matched alone.
 #[cfg(feature = "utf16")]

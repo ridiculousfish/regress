@@ -135,6 +135,15 @@ struct State<Position: PositionType> {
     groups: Box<[GroupData<Position>]>,
 }
 
+/// What a search asks when its budget is spent: whether to go on.
+struct Checkpoint<'a>(&'a mut dyn FnMut() -> bool);
+
+impl core::fmt::Debug for Checkpoint<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("Checkpoint")
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct MatchAttempter<'a, Input: InputIndexer> {
     re: &'a CompiledRegex,
@@ -148,6 +157,11 @@ pub(crate) struct MatchAttempter<'a, Input: InputIndexer> {
     /// instruction run or a backtrack taken; an instruction that reads many
     /// code units at once is charged for them (see `charge_units`).
     budget: u64,
+    /// Whether a budget was set. An unbudgeted search charges no instruction:
+    /// that keeps a store out of its dispatch loop.
+    budgeted: bool,
+    /// What to ask when the budget is spent, and the budget a "go on" gives.
+    checkpoint: Option<(u64, Checkpoint<'a>)>,
     /// Set when [`Self::budget`] ran out during the last attempt, so a caller
     /// can tell "gave up" apart from "no match".
     pub(crate) budget_exhausted: bool,
@@ -164,14 +178,41 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                 groups: vec![GroupData::new(); re.groups as usize].into_boxed_slice(),
             },
             budget: u64::MAX,
+            budgeted: false,
+            checkpoint: None,
             budget_exhausted: false,
         }
     }
 
-    /// Limit how many backtracks one match attempt may take. `u64::MAX` (the
+    /// Limit how many steps one match attempt may take. `u64::MAX` (the
     /// default) is unlimited.
     pub(crate) fn set_backtrack_budget(&mut self, budget: u64) {
         self.budget = budget;
+        self.budgeted = budget != u64::MAX;
+    }
+
+    /// Ask `check` every `steps` steps whether the attempt goes on.
+    pub(crate) fn set_checkpoint(&mut self, steps: u64, check: &'a mut dyn FnMut() -> bool) {
+        let steps = steps.clamp(1, u64::MAX - 1);
+        self.set_backtrack_budget(steps);
+        self.checkpoint = Some((steps, Checkpoint(check)));
+    }
+
+    /// The budget is spent. An attempt with a checkpoint asks it whether to go
+    /// on, and does with a fresh budget; any other is over, and so is one
+    /// whose checkpoint says so.
+    #[cold]
+    #[inline(never)]
+    fn spent(&mut self) -> bool {
+        if !self.budget_exhausted
+            && let Some((steps, check)) = &mut self.checkpoint
+            && (check.0)()
+        {
+            self.budget = *steps;
+            return true;
+        }
+        self.budget_exhausted = true;
+        false
     }
 
     #[inline(always)]
@@ -208,8 +249,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
     /// `false` means the budget is spent and the attempt must unwind.
     #[inline(always)]
     fn charge_backtrack(&mut self) -> bool {
-        if self.budget == 0 {
-            self.budget_exhausted = true;
+        if self.budget == 0 && !self.spent() {
             return false;
         }
         self.budget -= 1;
@@ -226,7 +266,10 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
     /// backtrack per start.
     #[inline(always)]
     fn charge_insn(&mut self) -> bool {
-        if self.budget == 0 {
+        if !self.budgeted {
+            return true;
+        }
+        if self.budget == 0 && !self.spent() {
             return false;
         }
         self.budget -= 1;
@@ -585,7 +628,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                 return Some(end);
             }
             core::hint::cold_path();
-            if self.budget == 0 {
+            if self.budget == 0 && !self.spent() {
                 // Spent mid-run: fail, and the backtrack reports it.
                 return None;
             }
@@ -1244,6 +1287,13 @@ impl<'r, Input: InputIndexer> BacktrackExecutor<'r, Input> {
     }
 }
 
+impl<'r, Input: InputIndexer> BacktrackExecutor<'r, Input> {
+    /// Ask `check` every `steps` steps whether the search goes on.
+    pub fn set_checkpoint(&mut self, steps: u64, check: &'r mut dyn FnMut() -> bool) {
+        self.matcher.set_checkpoint(steps, check);
+    }
+}
+
 impl<Input: InputIndexer> BacktrackExecutor<'_, Input> {
     fn successful_match(&mut self, start: Input::Position, end: Input::Position) -> Match {
         // We want to simultaneously map our groups to offsets, and clear the groups.
@@ -1359,8 +1409,8 @@ impl<Input: InputIndexer> BacktrackExecutor<'_, Input> {
         }
     }
 
-    /// Limit how many backtracks one search may take. `u64::MAX` (the default)
-    /// is unlimited.
+    /// Limit how many steps one search may take. `u64::MAX` (the default) is
+    /// unlimited.
     pub fn set_backtrack_budget(&mut self, budget: u64) {
         self.matcher.set_backtrack_budget(budget);
     }
