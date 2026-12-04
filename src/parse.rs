@@ -2,7 +2,7 @@
 
 use crate::{
     api, charclasses,
-    codepointset::{CodePoint, CodePointSet, Interval, interval_contains},
+    codepointset::{CODE_POINT_MAX, CodePoint, CodePointSet, Interval, interval_contains},
     insn::MAX_CHAR_SET_LENGTH,
     ir,
     types::{
@@ -2017,6 +2017,11 @@ where
         let mut class_depth: usize = 0;
 
         while let Some(c) = self.next() {
+            if c > CODE_POINT_MAX {
+                return error(format!(
+                    "Pattern contains 0x{c:X}, which is above the maximum code point 0x10FFFF"
+                ));
+            }
             if escaped {
                 escaped = false;
                 continue;

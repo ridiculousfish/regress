@@ -439,6 +439,7 @@ impl Regex {
     /// An Error may be returned if the syntax is invalid.
     /// This allows parsing regular expressions from exotic strings in
     /// other encodings, such as UTF-16 or UTF-32.
+    /// An Error is also returned if a value is above 0x10FFFF.
     pub fn from_unicode<I, F>(pattern: I, flags: F) -> Result<Regex, Error>
     where
         I: Iterator<Item = u32> + Clone,

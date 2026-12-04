@@ -204,3 +204,28 @@ fn quantified_lookahead_is_allowed_without_u() {
     assert_eq!(find(&units(r"(?=a)+a"), "", &units("a")), Some(0..1));
     assert!(compile(&units(r"(?=a)+"), "u").is_err());
 }
+
+// Values above U+10FFFF are not code points, wherever they appear.
+#[test]
+fn out_of_range_code_point_is_error() {
+    const BIG: u32 = 0x11_0000;
+    let lit = |s: &str| s.chars().map(u32::from).collect::<Vec<_>>();
+    let mut cases = Vec::new();
+    for big in [BIG, u32::MAX] {
+        // A literal, an identity escape, a class range, a group name.
+        cases.push(vec![big]);
+        cases.push([lit("\\"), vec![big]].concat());
+        cases.push([lit("[a-"), vec![big], lit("]")].concat());
+        cases.push([lit("(?<a"), vec![big], lit(">x)")].concat());
+    }
+    for pattern in &cases {
+        for flags in ["", "u", "i", "ui"] {
+            let cps = pattern.iter().copied();
+            let e = Regex::from_unicode(cps, flags).unwrap_err();
+            assert!(
+                e.text.contains("above the maximum code point"),
+                "{pattern:x?} /{flags}: {e}"
+            );
+        }
+    }
+}
