@@ -1628,13 +1628,13 @@ fn run_regexp_unicode_escape() {
 #[rustfmt::skip]
 fn run_regexp_unicode_escape_tc(tc: TestConfig) {
     // From 262 test/language/literals/regexp/u-unicode-esc.js
-    tc.compilef(r#"\u{0}"#, "").test_succeeds("\u{0}");
-    tc.compilef(r#"\u{1}"#, "").test_succeeds("\u{1}");
-    tc.compilef(r#"\u{1}"#, "").test_fails("u");
-    tc.compilef(r#"\u{3f}"#, "").test_succeeds("?");
-    tc.compilef(r#"\u{000000003f}"#, "").test_succeeds("?");
-    tc.compilef(r#"\u{3F}"#, "").test_succeeds("?");
-    tc.compilef(r#"\u{10ffff}"#, "").test_succeeds("\u{10ffff}");
+    tc.compilef(r#"\u{0}"#, "u").test_succeeds("\u{0}");
+    tc.compilef(r#"\u{1}"#, "u").test_succeeds("\u{1}");
+    tc.compilef(r#"\u{1}"#, "u").test_fails("u");
+    tc.compilef(r#"\u{3f}"#, "u").test_succeeds("?");
+    tc.compilef(r#"\u{000000003f}"#, "u").test_succeeds("?");
+    tc.compilef(r#"\u{3F}"#, "u").test_succeeds("?");
+    tc.compilef(r#"\u{10ffff}"#, "u").test_succeeds("\u{10ffff}");
 }
 
 #[test]
@@ -1934,14 +1934,14 @@ fn test_escapes_folding() {
 
 fn test_escapes_folding_tc(tc: TestConfig) {
     // Regression test for failing to fold characters which come from escapes.
-    tc.test_match_fails(r"\u{41}", "", "a");
-    tc.test_match_succeeds(r"\u{41}", "", "A");
-    tc.test_match_fails(r"\u{61}", "", "A");
-    tc.test_match_succeeds(r"\u{61}", "", "a");
-    tc.test_match_succeeds(r"\u{41}", "i", "a");
-    tc.test_match_succeeds(r"\u{41}", "i", "A");
-    tc.test_match_succeeds(r"\u{61}", "i", "a");
-    tc.test_match_succeeds(r"\u{61}", "i", "A");
+    tc.test_match_fails(r"\u0041", "", "a");
+    tc.test_match_succeeds(r"\u0041", "", "A");
+    tc.test_match_fails(r"\u0061", "", "A");
+    tc.test_match_succeeds(r"\u0061", "", "a");
+    tc.test_match_succeeds(r"\u0041", "i", "a");
+    tc.test_match_succeeds(r"\u0041", "i", "A");
+    tc.test_match_succeeds(r"\u0061", "i", "a");
+    tc.test_match_succeeds(r"\u0061", "i", "A");
 }
 
 #[test]
@@ -1953,38 +1953,38 @@ fn test_high_folds_tc(tc: TestConfig) {
     // Regression test for bogus folding.
     // We incorrectly folded certain characters in delta blocks:
     // we folded U+100 to U+101 (correctly) but then U+101 to U+102 (wrong).
-    tc.test_match_succeeds(r"\u{100}", "", "\u{100}");
-    tc.test_match_succeeds(r"\u{100}", "i", "\u{100}");
+    tc.test_match_succeeds(r"\u0100", "", "\u{100}");
+    tc.test_match_succeeds(r"\u0100", "i", "\u{100}");
 
-    tc.test_match_fails(r"\u{100}", "", "\u{101}");
-    tc.test_match_succeeds(r"\u{100}", "i", "\u{101}");
+    tc.test_match_fails(r"\u0100", "", "\u{101}");
+    tc.test_match_succeeds(r"\u0100", "i", "\u{101}");
 
-    tc.test_match_succeeds(r"\u{101}", "", "\u{101}");
-    tc.test_match_succeeds(r"\u{101}", "i", "\u{101}");
+    tc.test_match_succeeds(r"\u0101", "", "\u{101}");
+    tc.test_match_succeeds(r"\u0101", "i", "\u{101}");
 
-    tc.test_match_fails(r"\u{101}", "", "\u{102}");
-    tc.test_match_fails(r"\u{101}", "i", "\u{102}");
+    tc.test_match_fails(r"\u0101", "", "\u{102}");
+    tc.test_match_fails(r"\u0101", "i", "\u{102}");
 
     // Exercise a "mod 4 range":
     //   U+1B8 folds to U+1B9
     //   U+1BC folds to U+1BD
     // Codepoints between fold to themselves.
-    tc.test_match_succeeds(r"\u{1B8}", "", "\u{1B8}");
-    tc.test_match_succeeds(r"\u{1B8}", "i", "\u{1B8}");
-    tc.test_match_fails(r"\u{1B8}", "", "\u{1B9}");
-    tc.test_match_succeeds(r"\u{1B8}", "i", "\u{1B9}");
-    tc.test_match_succeeds(r"\u{1B9}", "", "\u{1B9}");
-    tc.test_match_succeeds(r"\u{1B9}", "i", "\u{1B9}");
-    tc.test_match_fails(r"\u{1B9}", "", "\u{1BA}");
-    tc.test_match_fails(r"\u{1B9}", "i", "\u{1BA}");
-    tc.test_match_succeeds(r"\u{1BC}", "", "\u{1BC}");
-    tc.test_match_succeeds(r"\u{1BC}", "i", "\u{1BC}");
-    tc.test_match_fails(r"\u{1BC}", "", "\u{1BD}");
-    tc.test_match_succeeds(r"\u{1BC}", "i", "\u{1BD}");
-    tc.test_match_succeeds(r"\u{1BD}", "", "\u{1BD}");
-    tc.test_match_succeeds(r"\u{1BD}", "i", "\u{1BD}");
-    tc.test_match_fails(r"\u{1BD}", "", "\u{1BE}");
-    tc.test_match_fails(r"\u{1BD}", "i", "\u{1BE}");
+    tc.test_match_succeeds(r"\u01B8", "", "\u{1B8}");
+    tc.test_match_succeeds(r"\u01B8", "i", "\u{1B8}");
+    tc.test_match_fails(r"\u01B8", "", "\u{1B9}");
+    tc.test_match_succeeds(r"\u01B8", "i", "\u{1B9}");
+    tc.test_match_succeeds(r"\u01B9", "", "\u{1B9}");
+    tc.test_match_succeeds(r"\u01B9", "i", "\u{1B9}");
+    tc.test_match_fails(r"\u01B9", "", "\u{1BA}");
+    tc.test_match_fails(r"\u01B9", "i", "\u{1BA}");
+    tc.test_match_succeeds(r"\u01BC", "", "\u{1BC}");
+    tc.test_match_succeeds(r"\u01BC", "i", "\u{1BC}");
+    tc.test_match_fails(r"\u01BC", "", "\u{1BD}");
+    tc.test_match_succeeds(r"\u01BC", "i", "\u{1BD}");
+    tc.test_match_succeeds(r"\u01BD", "", "\u{1BD}");
+    tc.test_match_succeeds(r"\u01BD", "i", "\u{1BD}");
+    tc.test_match_fails(r"\u01BD", "", "\u{1BE}");
+    tc.test_match_fails(r"\u01BD", "i", "\u{1BE}");
 }
 
 #[test]
@@ -2196,16 +2196,20 @@ fn icase_single_char_does_not_fold_kelvin_without_u() {
     });
 }
 
-// Without u, \u{...} is the identity escape `u` plus a quantifier.
+// Without u, \u{...} is the identity escape `u` plus a quantifier, or plus a
+// literal `{` when the braces are not a quantifier.
 
 #[test]
-#[ignore = "\\u{...} parsed as a code point escape without u"]
 fn brace_escape_is_identity_escape_without_u() {
     test_with_configs(|tc| {
         for flags in ["", "i"] {
             let re = tc.compilef(r"^\u{2}$", flags);
             re.match1f("uu").test_eq("uu");
             re.test_fails("\u{2}");
+
+            let re = tc.compilef(r"\u{1F996}", flags);
+            re.match1f("u{1F996}").test_eq("u{1F996}");
+            re.test_fails("🦖");
         }
     });
 }
@@ -2217,6 +2221,16 @@ fn brace_escape_is_code_point_with_u() {
             .match1f("\u{2}")
             .test_eq("\u{2}");
         tc.compilef(r"^\u{1F996}$", "u").match1f("🦖").test_eq("🦖");
+    });
+}
+
+#[test]
+fn brace_escape_in_group_name_without_u() {
+    // Group names use Unicode-mode escapes in every mode.
+    test_with_configs(|tc| {
+        tc.compile(r"(?<\u{1D49C}>a)")
+            .match1_named_group("a", "𝒜")
+            .test_eq("a");
     });
 }
 
