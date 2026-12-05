@@ -3231,4 +3231,45 @@ fn test_find_from_char_boundaries() {
     assert_eq!(re.find_from_ascii("😀", 3).next().unwrap().range(), 3..4);
     // An out-of-range ascii start likewise yields no matches, not a panic.
     assert!(re.find_from_ascii("abc", 4).next().is_none());
+    // match_at follows the same rules.
+    assert!(panics_with_boundary(&|| {
+        let _ = re.match_at("😀", 3);
+    }));
+    assert_eq!(re.match_at(text, 1).unwrap().range(), 1..5);
+    assert!(re.match_at("abc", 3).is_none());
+    assert!(re.match_at("abc", 4).is_none());
+}
+
+// Regex::match_at matches only at the given offset, sees lookbehind context
+// before it, and agrees with find_from wherever find_from's first match
+// starts there.
+#[test]
+fn test_regex_match_at() {
+    let re = Regex::with_flags(r"(?<=é)(b+)|c", "").unwrap();
+    let text = "aébbcé";
+    let m = re.match_at(text, 3).unwrap();
+    assert_eq!((m.range(), m.group(1)), (3..5, Some(3..5)));
+    // Inside the run of b's: lookbehind sees 'b', not 'é'.
+    assert!(re.match_at(text, 4).is_none());
+    // Nothing at 0 even though matches occur later.
+    assert!(re.match_at(text, 0).is_none());
+    assert_eq!(re.match_at(text, 5).unwrap().range(), 5..6);
+
+    for re in [
+        Regex::with_flags(r"(?<=é)(b+)|c", "").unwrap(),
+        Regex::with_flags(r"b*", "").unwrap(),
+        Regex::with_flags(r"^c", "m").unwrap(),
+    ] {
+        for start in (0..=text.len()).filter(|&i| text.is_char_boundary(i)) {
+            let first = re
+                .find_from(text, start)
+                .next()
+                .filter(|m| m.start() == start);
+            assert_eq!(
+                re.match_at(text, start).map(|m| (m.range(), m.captures)),
+                first.map(|m| (m.range(), m.captures)),
+                "{re:?} at {start}"
+            );
+        }
+    }
 }
