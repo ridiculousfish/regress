@@ -642,6 +642,8 @@ where
                                 unicode_icase: self.flags.unicode_or_unicode_sets()
                                     && self.flags.icase,
                             });
+                            // Only lookaheads are quantifiable assertions.
+                            quantifier_allowed = false;
                         }
                         // Term :: Assertion :: \B
                         'B' => {
@@ -651,6 +653,8 @@ where
                                 unicode_icase: self.flags.unicode_or_unicode_sets()
                                     && self.flags.icase,
                             });
+                            // Only lookaheads are quantifiable assertions.
+                            quantifier_allowed = false;
                         }
                         // Term :: Atom :: \ AtomEscape :: CharacterEscape :: c AsciiLetter
                         // Term :: ExtendedAtom :: \ [lookahead = c]

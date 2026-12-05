@@ -2246,7 +2246,6 @@ fn astral_code_point_in_group_name_with_u() {
 // Only lookaheads are quantifiable, and only without u; \b and \B never are.
 
 #[test]
-#[ignore = "quantified \\b and \\B accepted"]
 fn quantified_word_boundary_is_error() {
     for pat in [r"\b+", r"\b{2}", r"\B+", r"\B*", r"a\b?"] {
         for flags in ["", "u"] {
