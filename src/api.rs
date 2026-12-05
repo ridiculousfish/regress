@@ -1,6 +1,6 @@
 use crate::classicalbacktrack;
 use crate::emit;
-use crate::exec;
+use crate::exec::{self, MatchProducer};
 use crate::indexing;
 use crate::insn::CompiledRegex;
 use crate::optimizer;
@@ -10,7 +10,6 @@ use crate::types::MAX_CAPTURE_GROUPS;
 #[cfg(feature = "utf16")]
 use crate::{
     classicalbacktrack::MatchAttempter,
-    exec::MatchProducer,
     indexing::{InputIndexer, Ucs2Input, Utf16Input},
 };
 
@@ -534,6 +533,37 @@ impl Regex {
         backends::find(self, text, start)
     }
 
+    /// Attempts to match `text` at exactly byte index `start`.
+    ///
+    /// Returns `Some(Match)` only if a match begins at `start`, without
+    /// searching forward. Lookbehinds see the text before `start`.
+    ///
+    /// Returns `None` if `start > text.len()`, as JS does for `lastIndex`.
+    ///
+    /// ```rust
+    /// use regress::Regex;
+    /// let re = Regex::new(r"(?<=a)bc").unwrap();
+    /// assert_eq!(re.match_at("abcd", 1).unwrap().range(), 1..3);
+    /// // "bc" occurs later, but not at 0.
+    /// assert!(re.match_at("abcd", 0).is_none());
+    /// assert!(re.match_at("abcd", 10).is_none());
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics if `start` is not on a UTF-8 character boundary of `text`, as
+    /// for [`Regex::find_from`].
+    pub fn match_at(&self, text: &str, start: usize) -> Option<Match> {
+        use crate::exec::Executor;
+        assert!(
+            start >= text.len() || text.is_char_boundary(start),
+            "start index is not on a char boundary"
+        );
+        let mut exec = <backends::DefaultExecutor as Executor>::new(&self.cr, text);
+        let pos = exec.initial_position(start)?;
+        exec.match_at(pos)
+    }
+
     /// Searches `text` to find the first match.
     /// The input text is expected to be ascii-only: only ASCII case-folding is
     /// supported.
@@ -1041,7 +1071,6 @@ fn run_budgeted<Input: indexing::InputIndexer>(
     start: usize,
     budget: u64,
 ) -> BudgetedMatch {
-    use crate::exec::MatchProducer;
     exec.set_backtrack_budget(budget);
     let Some(pos) = exec.initial_position(start) else {
         return BudgetedMatch::NoMatch;
