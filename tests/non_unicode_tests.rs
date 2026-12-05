@@ -88,13 +88,36 @@ fn icase_single_char_does_not_fold_kelvin_without_u() {
 // Without u, \u{...} is the identity escape `u` plus a quantifier.
 
 #[test]
-#[ignore = "\\u{...} parsed as a code point escape without u"]
 fn brace_escape_is_quantified_u_without_u() {
     for flags in ["", "i"] {
         let p = units(r"^\u{2}$");
         assert_eq!(find(&p, flags, &units("uu")), Some(0..2), "/{flags}");
         assert_eq!(find(&p, flags, &[0x2]), None, "/{flags}");
     }
+}
+
+#[test]
+fn brace_escape_without_u_in_utf8() {
+    // UTF-8 input follows the same syntax: a quantified `u`, or a literal `{` when
+    // the braces are not a quantifier.
+    let r = Regex::with_flags(r"^\u{2}$", "").unwrap();
+    assert!(r.find("uu").is_some());
+    let r = Regex::with_flags(r"\u{1F600}", "").unwrap();
+    assert_eq!(r.find("u{1F600}").map(|m| m.range()), Some(0..8));
+    assert!(r.find("😀").is_none());
+}
+
+#[test]
+fn brace_escape_in_group_name_without_u() {
+    // Group names use Unicode-mode escapes in every mode.
+    let r = re(&units(r"(?<\u{1D49C}>a)"), "");
+    assert_eq!(
+        r.find_from_ucs2(&units("a"), 0)
+            .next()
+            .unwrap()
+            .named_group("𝒜"),
+        Some(0..1)
+    );
 }
 
 #[test]
