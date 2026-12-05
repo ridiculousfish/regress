@@ -207,7 +207,6 @@ fn astral_code_point_in_group_name_with_u() {
 // Only lookaheads are quantifiable; \b and \B are not.
 
 #[test]
-#[ignore = "quantified \\b and \\B accepted"]
 fn quantified_word_boundary_is_error_without_u() {
     for pat in [r"\b+", r"\b{2}", r"\B+", r"\B*", r"a\b?"] {
         assert!(compile(&units(pat), "").is_err(), "/{pat}/ compiled");
@@ -215,7 +214,6 @@ fn quantified_word_boundary_is_error_without_u() {
 }
 
 #[test]
-#[ignore = "quantified \\b and \\B accepted"]
 fn quantified_word_boundary_is_error_with_u() {
     for pat in [r"\b+", r"\b{2}", r"\B+", r"\B*", r"a\b?"] {
         assert!(compile(&units(pat), "u").is_err(), "/{pat}/u compiled");
