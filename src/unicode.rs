@@ -191,10 +191,10 @@ fn canonicalize_legacy(cu: u32) -> u32 {
     }
 }
 
-// Add all folded characters in the given interval to the given code point set.
-// This skips characters which fold to themselves.
-fn fold_interval(iv: Interval, recv: &mut CodePointSet) {
-    let overlaps = FOLDS.equal_range_by(|tr| {
+// Add all folded characters in the given interval to the given code point set,
+// folding by \p table. This skips characters which fold to themselves.
+fn fold_interval(table: &[FoldRange], iv: Interval, recv: &mut CodePointSet) {
+    let overlaps = table.equal_range_by(|tr| {
         if tr.first() > iv.last {
             Ordering::Greater
         } else if tr.last() < iv.first {
@@ -203,7 +203,7 @@ fn fold_interval(iv: Interval, recv: &mut CodePointSet) {
             Ordering::Equal
         }
     });
-    for fr in &FOLDS[overlaps] {
+    for fr in &table[overlaps] {
         debug_assert!(
             fr.transformed_from().overlaps(iv),
             "Interval does not overlap transform"
@@ -236,12 +236,13 @@ fn fold_interval(iv: Interval, recv: &mut CodePointSet) {
     }
 }
 
-/// Find all characters that fold into the given interval and add them to the given code point set.
+/// Find all characters that fold into the given interval by \p table and add
+/// them to the given code point set.
 /// This skips characters which fold to themselves.
-fn unfold_interval(iv: Interval, recv: &mut CodePointSet) {
+fn unfold_interval(table: &[FoldRange], iv: Interval, recv: &mut CodePointSet) {
     // Note: We still need to check all ranges because the relationship between
     // transformed_from and transformed_to intervals can be complex
-    for tr in FOLDS.iter() {
+    for tr in table.iter() {
         if !iv.overlaps(tr.transformed_to()) {
             continue;
         }
@@ -334,17 +335,26 @@ pub(crate) fn expand_code_point(c: u32, icase: bool, unicode: bool) -> Vec<u32> 
     }
 }
 
-// Fold every character in \p input, then find all the prefolds.
-pub fn add_icase_code_points(mut input: CodePointSet) -> CodePointSet {
+/// Add to \p input every character that matches one of its characters
+/// case-insensitively: fold every character, then find all the prefolds.
+/// With \p unicode, characters fold by Unicode simple case folding;
+/// without it, by the legacy Canonicalize, which maps to uppercase but never
+/// from a non-ASCII character to an ASCII one.
+pub fn add_icase_code_points(mut input: CodePointSet, unicode: bool) -> CodePointSet {
+    let table: &[FoldRange] = if unicode {
+        &FOLDS
+    } else {
+        &LEGACY_CANONICALIZE
+    };
     let mut folded = input.clone();
     for iv in input.intervals() {
-        fold_interval(*iv, &mut folded)
+        fold_interval(table, *iv, &mut folded)
     }
 
     // Reuse input storage.
     input.clone_from(&folded);
     for iv in folded.intervals() {
-        unfold_interval(*iv, &mut input);
+        unfold_interval(table, *iv, &mut input);
     }
     input
 }
@@ -519,6 +529,60 @@ mod tests {
         }
     }
 
+    /// The legacy Canonicalize maps toward uppercase, the opposite direction to
+    /// simple case folding. add_icase_code_points only needs the mapping to be
+    /// idempotent; check that, then check its results against brute force.
+    #[test]
+    fn test_add_icase_code_points_legacy() {
+        let mut classes: HashMap<u32, Vec<u32>> = HashMap::new();
+        for c in 0..=0x10FFFF {
+            let cc = canonicalize_legacy(c);
+            assert_eq!(canonicalize_legacy(cc), cc, "not idempotent at {c:#x}");
+            classes.entry(cc).or_default().push(c);
+        }
+        // \return every character with the same canonical form as one in [first, last].
+        let expected = |first: u32, last: u32| {
+            let mut set = CodePointSet::default();
+            for c in first..=last {
+                for &m in &classes[&canonicalize_legacy(c)] {
+                    set.add_one(m);
+                }
+            }
+            set
+        };
+        let single = |c: u32| {
+            let mut input = CodePointSet::new();
+            input.add_one(c);
+            input
+        };
+        // Every character in a nontrivial class, one at a time.
+        for members in classes.values().filter(|m| m.len() > 1) {
+            for &c in members {
+                assert_eq!(
+                    add_icase_code_points(single(c), false),
+                    expected(c, c),
+                    "{c:#x}"
+                );
+            }
+        }
+        // Intervals, including ones that cut through table ranges.
+        let locs = [
+            0x0, 0x41, 0x7F, 0xB5, 0x100, 0x17F, 0x1C4, 0x390, 0x1E00, 0x2126, 0x212A, 0xFF21,
+            0x10400, 0x10FFFF,
+        ];
+        for (idx, &first) in locs.iter().enumerate() {
+            for &last in &locs[idx..] {
+                let mut input = CodePointSet::new();
+                input.add(Interval { first, last });
+                assert_eq!(
+                    add_icase_code_points(input, false),
+                    expected(first, last),
+                    "{first:#x}..={last:#x}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn test_add_icase_code_points() {
         let unfold_map = get_unfold_map();
@@ -549,7 +613,7 @@ mod tests {
                 }
                 let mut input = CodePointSet::new();
                 input.add(Interval { first, last });
-                let folded = add_icase_code_points(input);
+                let folded = add_icase_code_points(input, true);
                 assert_eq!(folded, expected);
                 from = last;
             }
@@ -586,7 +650,7 @@ mod tests {
                     }
                 }
                 let mut cps = CodePointSet::default();
-                fold_interval(Interval { first, last }, &mut cps);
+                fold_interval(&FOLDS, Interval { first, last }, &mut cps);
                 assert_eq!(cps.intervals(), expected.intervals());
 
                 from = last;

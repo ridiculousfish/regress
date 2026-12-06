@@ -100,7 +100,8 @@ impl ClassSet {
             if icase {
                 let mut cps = CodePointSet::new();
                 cps.add_one(alternative[0]);
-                self.codepoints.add_set(unicode::add_icase_code_points(cps));
+                self.codepoints
+                    .add_set(unicode::add_icase_code_points(cps, true));
             } else {
                 self.codepoints.add_one(alternative[0]);
             }
@@ -143,14 +144,16 @@ impl ClassSet {
                 if icase {
                     let mut cps = CodePointSet::new();
                     cps.add_one(c);
-                    self.codepoints.add_set(unicode::add_icase_code_points(cps));
+                    self.codepoints
+                        .add_set(unicode::add_icase_code_points(cps, true));
                 } else {
                     self.codepoints.add_one(c);
                 }
             }
             ClassSetOperand::CharacterClassEscape(cps) => {
                 if icase {
-                    self.codepoints.add_set(unicode::add_icase_code_points(cps));
+                    self.codepoints
+                        .add_set(unicode::add_icase_code_points(cps, true));
                 } else {
                     self.codepoints.add_set(cps);
                 }
@@ -172,7 +175,7 @@ impl ClassSet {
                 let mut cps = CodePointSet::new();
                 cps.add_one(c);
                 let cps = if icase {
-                    unicode::add_icase_code_points(cps)
+                    unicode::add_icase_code_points(cps, true)
                 } else {
                     cps
                 };
@@ -180,7 +183,7 @@ impl ClassSet {
             }
             ClassSetOperand::CharacterClassEscape(cps) => {
                 let cps = if icase {
-                    unicode::add_icase_code_points(cps)
+                    unicode::add_icase_code_points(cps, true)
                 } else {
                     cps
                 };
@@ -230,7 +233,7 @@ impl ClassSet {
                 let mut cps = CodePointSet::new();
                 cps.add_one(c);
                 let cps = if icase {
-                    unicode::add_icase_code_points(cps)
+                    unicode::add_icase_code_points(cps, true)
                 } else {
                     cps
                 };
@@ -238,7 +241,7 @@ impl ClassSet {
             }
             ClassSetOperand::CharacterClassEscape(cps) => {
                 let cps = if icase {
-                    unicode::add_icase_code_points(cps)
+                    unicode::add_icase_code_points(cps, true)
                 } else {
                     cps
                 };
@@ -412,11 +415,16 @@ fn codepoints_from_class(ct: CharacterClassType, positive: bool) -> CodePointSet
 
 /// \return a Bracket for a given character escape (positive or negative).
 /// For icase mode, we expand the positive set first, then invert if needed.
-fn make_bracket_class(ct: CharacterClassType, positive: bool, icase: bool) -> ir::Node {
+fn make_bracket_class(
+    ct: CharacterClassType,
+    positive: bool,
+    icase: bool,
+    unicode: bool,
+) -> ir::Node {
     // Get the positive (non-inverted) set, perform any icase expansion, then maybe invert.
     let mut cps = codepoints_from_class_positive(ct);
     if icase {
-        cps = unicode::add_icase_code_points(cps);
+        cps = unicode::add_icase_code_points(cps, unicode);
     }
     if !positive {
         cps = cps.inverted();
@@ -928,7 +936,10 @@ where
                 Some(']') => {
                     self.consume(']');
                     if self.flags.icase {
-                        result.cps = unicode::add_icase_code_points(result.cps);
+                        result.cps = unicode::add_icase_code_points(
+                            result.cps,
+                            self.flags.unicode_or_unicode_sets(),
+                        );
                     }
                     return Ok(ir::Node::Bracket(result));
                 }
@@ -1154,7 +1165,10 @@ where
                             let mut cps = CodePointSet::new();
                             cps.add(Interval { first, last });
                             if self.flags.icase {
-                                cps = unicode::add_icase_code_points(cps);
+                                cps = unicode::add_icase_code_points(
+                                    cps,
+                                    self.flags.unicode_or_unicode_sets(),
+                                );
                             }
                             result.codepoints.add_set(cps);
                         }
@@ -1200,7 +1214,10 @@ where
                                 let mut cps = CodePointSet::new();
                                 cps.add(Interval { first, last });
                                 if self.flags.icase {
-                                    cps = unicode::add_icase_code_points(cps);
+                                    cps = unicode::add_icase_code_points(
+                                        cps,
+                                        self.flags.unicode_or_unicode_sets(),
+                                    );
                                 }
                                 result.codepoints.add_set(cps);
                             }
@@ -1344,7 +1361,7 @@ where
                         self.consume('W');
                         let mut cps = codepoints_from_class(CharacterClassType::Words, true);
                         if self.flags.icase {
-                            cps = unicode::add_icase_code_points(cps);
+                            cps = unicode::add_icase_code_points(cps, self.flags.unicode_or_unicode_sets());
                         }
                         Ok(CharacterClassEscape(cps.inverted()))
                     }
@@ -1371,7 +1388,7 @@ where
                                     s.to_vec(),
                                 );
                                 if self.flags.icase {
-                                    cps = unicode::add_icase_code_points(cps);
+                                    cps = unicode::add_icase_code_points(cps, self.flags.unicode_or_unicode_sets());
                                 }
                                 Ok(CharacterClassEscape(cps.inverted()))
                             }
@@ -1685,6 +1702,7 @@ where
                     CharacterClassType::Digits,
                     c == 'd' as u32,
                     self.flags.icase,
+                    self.flags.unicode_or_unicode_sets(),
                 ))
             }
 
@@ -1694,6 +1712,7 @@ where
                     CharacterClassType::Spaces,
                     c == 's' as u32,
                     self.flags.icase,
+                    self.flags.unicode_or_unicode_sets(),
                 ))
             }
 
@@ -1703,6 +1722,7 @@ where
                     CharacterClassType::Words,
                     c == 'w' as u32,
                     self.flags.icase,
+                    self.flags.unicode_or_unicode_sets(),
                 ))
             }
 
@@ -1720,9 +1740,15 @@ where
                             // For \P (inverted): complement before expansion so that case
                             // variants of the complement are included (existential quantifier).
                             if negate {
-                                cps = unicode::add_icase_code_points(cps.inverted());
+                                cps = unicode::add_icase_code_points(
+                                    cps.inverted(),
+                                    self.flags.unicode_or_unicode_sets(),
+                                );
                             } else {
-                                cps = unicode::add_icase_code_points(cps);
+                                cps = unicode::add_icase_code_points(
+                                    cps,
+                                    self.flags.unicode_or_unicode_sets(),
+                                );
                             }
                             Ok(ir::Node::Bracket(BracketContents { invert: false, cps }))
                         } else {
