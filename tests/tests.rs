@@ -2157,7 +2157,6 @@ const LONG_S: &str = "\u{17F}";
 // U+017F fold to nothing in ASCII.
 
 #[test]
-#[ignore = "non-u /i classes use Unicode simple case folding"]
 fn icase_class_does_not_fold_kelvin_or_long_s_without_u() {
     test_with_configs(|tc| {
         for pat in [r"[a-z]", r"[k]", r"[s]", r"\w"] {
@@ -2169,11 +2168,48 @@ fn icase_class_does_not_fold_kelvin_or_long_s_without_u() {
 }
 
 #[test]
-#[ignore = "non-u /i classes use Unicode simple case folding"]
 fn icase_non_word_matches_kelvin_and_long_s_without_u() {
     test_with_configs(|tc| {
         for c in [KELVIN, LONG_S] {
             tc.compilef(r"\W", "i").match1f(c).test_eq(c);
+        }
+    });
+}
+
+/// Class case folding with and without u, as V8 (Node 26) answers
+/// `/^class$/i.test(text)` and `/^class$/iu.test(text)`.
+#[test]
+fn icase_class_folding_matches_v8() {
+    test_with_configs(|tc| {
+        // (class, text, with i, with iu)
+        let cases = [
+            ("[k]", "K", true, true),
+            ("[k]", "\u{212A}", false, true),
+            ("[s]", "\u{17F}", false, true),
+            ("[ß]", "\u{1E9E}", false, true),
+            ("[\u{1E9E}]", "ß", false, true),
+            ("[ÿ]", "\u{178}", true, true),
+            ("[µ]", "\u{39C}", true, true),
+            ("[µ]", "\u{3BC}", true, true),
+            ("[é]", "É", true, true),
+            ("[a-z]", "\u{212A}", false, true),
+            (r"\w", "\u{17F}", false, true),
+            (r"\W", "\u{212A}", true, false),
+            ("[^k]", "\u{212A}", true, false),
+            ("[^k]", "K", false, false),
+            ("[\u{390}]", "\u{1FD3}", false, true),
+            ("[ǅ]", "ǆ", true, true),
+            ("[ǅ]", "Ǆ", true, true),
+        ];
+        for (class, text, with_i, with_iu) in cases {
+            let pattern = format!("^{class}$");
+            for (flags, expected) in [("i", with_i), ("iu", with_iu)] {
+                assert_eq!(
+                    tc.compilef(&pattern, flags).find(text).is_some(),
+                    expected,
+                    "/{pattern}/{flags} on {text:?} with {tc:?}"
+                );
+            }
         }
     });
 }
