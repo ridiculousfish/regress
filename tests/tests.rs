@@ -3195,3 +3195,51 @@ fn test_find_from_char_boundaries() {
     // An out-of-range ascii start likewise yields no matches, not a panic.
     assert!(re.find_from_ascii("abc", 4).next().is_none());
 }
+
+#[test]
+fn test_non_unicode_icase_canonicalize() {
+    test_with_configs(|tc| {
+        // Without the u or v flag, Canonicalize maps a character to its uppercase
+        // only when that is a single code unit, and never maps a non-ASCII
+        // character to an ASCII one.
+        // https://tc39.es/ecma262/#sec-runtime-semantics-canonicalize-ch
+        tc.test_match_fails("s", "i", "\u{17F}");
+        tc.test_match_fails("\u{17F}", "i", "s");
+        tc.test_match_fails("\u{17F}", "i", "S");
+        tc.test_match_fails("i", "i", "\u{131}");
+        tc.test_match_fails("\u{1F80}", "i", "\u{1F88}");
+        tc.test_match_fails("\u{10428}", "i", "\u{10400}");
+        tc.test_match_fails(r"(s)\1", "i", "s\u{17F}");
+        tc.test_match_succeeds("\u{17F}", "i", "\u{17F}");
+        tc.test_match_succeeds("\u{3BC}", "i", "\u{B5}");
+        tc.test_match_succeeds("\u{1C5}", "i", "\u{1C6}");
+
+        // With the u flag, simple case folding applies.
+        tc.test_match_succeeds("s", "iu", "\u{17F}");
+        tc.test_match_succeeds("\u{1F80}", "iu", "\u{1F88}");
+        tc.test_match_succeeds("\u{10428}", "iu", "\u{10400}");
+    })
+}
+
+#[test]
+fn test_non_unicode_icase_classes() {
+    test_with_configs(|tc| {
+        // Without the u or v flag, classes and class escapes under i use the
+        // same Canonicalize as single characters, not Unicode case folding.
+        // https://tc39.es/ecma262/#sec-runtime-semantics-charactersetmatcher-abstract-operation
+        tc.test_match_fails("[k]", "i", "\u{212A}");
+        tc.test_match_fails("[a-z]", "i", "\u{17F}");
+        tc.test_match_fails(r"\w", "i", "\u{17F}");
+        tc.test_match_fails(r"\w", "i", "\u{212A}");
+        tc.test_match_fails(r"[\W]", "i", "k");
+        tc.test_match_succeeds("[k]", "i", "K");
+        tc.test_match_succeeds("[^k]", "i", "\u{212A}");
+        tc.test_match_succeeds(r"\W", "i", "\u{212A}");
+        tc.test_match_succeeds("[\u{E0}-\u{E5}]", "i", "\u{C5}");
+
+        // With the u or v flag, they fold.
+        tc.test_match_succeeds("[k]", "iu", "\u{212A}");
+        tc.test_match_succeeds(r"\w", "iu", "\u{17F}");
+        tc.test_match_succeeds(r"\w", "iv", "\u{17F}");
+    })
+}

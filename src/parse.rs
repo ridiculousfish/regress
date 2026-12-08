@@ -412,11 +412,20 @@ fn codepoints_from_class(ct: CharacterClassType, positive: bool) -> CodePointSet
 
 /// \return a Bracket for a given character escape (positive or negative).
 /// For icase mode, we expand the positive set first, then invert if needed.
-fn make_bracket_class(ct: CharacterClassType, positive: bool, icase: bool) -> ir::Node {
+fn make_bracket_class(
+    ct: CharacterClassType,
+    positive: bool,
+    icase: bool,
+    unicode: bool,
+) -> ir::Node {
     // Get the positive (non-inverted) set, perform any icase expansion, then maybe invert.
     let mut cps = codepoints_from_class_positive(ct);
     if icase {
-        cps = unicode::add_icase_code_points(cps);
+        cps = if unicode {
+            unicode::add_icase_code_points(cps)
+        } else {
+            unicode::add_icase_code_points_legacy(cps)
+        };
     }
     if !positive {
         cps = cps.inverted();
@@ -924,7 +933,11 @@ where
                 Some(']') => {
                     self.consume(']');
                     if self.flags.icase {
-                        result.cps = unicode::add_icase_code_points(result.cps);
+                        result.cps = if self.flags.unicode_or_unicode_sets() {
+                            unicode::add_icase_code_points(result.cps)
+                        } else {
+                            unicode::add_icase_code_points_legacy(result.cps)
+                        };
                     }
                     return Ok(ir::Node::Bracket(result));
                 }
@@ -1680,6 +1693,7 @@ where
                     CharacterClassType::Digits,
                     c == 'd' as u32,
                     self.flags.icase,
+                    self.flags.unicode_or_unicode_sets(),
                 ))
             }
 
@@ -1689,6 +1703,7 @@ where
                     CharacterClassType::Spaces,
                     c == 's' as u32,
                     self.flags.icase,
+                    self.flags.unicode_or_unicode_sets(),
                 ))
             }
 
@@ -1698,6 +1713,7 @@ where
                     CharacterClassType::Words,
                     c == 'w' as u32,
                     self.flags.icase,
+                    self.flags.unicode_or_unicode_sets(),
                 ))
             }
 
