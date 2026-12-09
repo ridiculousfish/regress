@@ -232,11 +232,25 @@ fn compute_first(n: &Node) -> First {
         }
 
         // This one is interesting - we compute the disjunction of the predicates of our two arms.
+        // A list of alternatives is a chain leaning right, and can be thousands deep: walk it
+        // rather than recurse down it.
         Node::Alt(left, right) => {
-            let (left, right) = (compute_first(left), compute_first(right));
-            First {
-                pred: union(left.pred, right.pred),
-                nullable: left.nullable || right.nullable,
+            let mut first = compute_first(left);
+            let mut rest = &**right;
+            loop {
+                let (arm, next) = match rest {
+                    Node::Alt(left, right) => (&**left, Some(&**right)),
+                    last => (last, None),
+                };
+                let arm = compute_first(arm);
+                first = First {
+                    pred: union(first.pred, arm.pred),
+                    nullable: first.nullable || arm.nullable,
+                };
+                match next {
+                    Some(next) => rest = next,
+                    None => break first,
+                }
             }
         }
 
@@ -643,8 +657,10 @@ mod units {
 
 #[cfg(test)]
 mod tests {
+    use super::compute_first;
     use crate::api::{Flags, Regex};
     use crate::insn::{CompiledRegex, StartPredicate};
+    use crate::ir::Node;
     use crate::{emit, optimizer, parse};
     #[cfg(not(feature = "std"))]
     use alloc::{string::String, vec::Vec};
@@ -759,5 +775,27 @@ mod tests {
                 assert_same_matches(pattern, flags, &texts);
             }
         }
+    }
+
+    /// Keyword lists are right-leaning chains of alternatives thousands deep.
+    #[cfg(feature = "std")]
+    #[test]
+    fn long_alternations_need_little_stack() {
+        let first = std::thread::Builder::new()
+            .stack_size(64 * 1024)
+            .spawn(|| {
+                let mut node = Node::Char { c: u32::from('a') };
+                for c in (u32::from('b')..u32::from('z')).cycle().take(100_000) {
+                    node = Node::Alt(Box::new(Node::Char { c }), Box::new(node));
+                }
+                let first = compute_first(&node);
+                // Dropping the chain would recurse once per link.
+                std::mem::forget(node);
+                first.nullable
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert!(!first);
     }
 }
