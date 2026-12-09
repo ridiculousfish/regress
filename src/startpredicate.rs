@@ -227,6 +227,17 @@ pub fn predicate_for_re(re: &ir::Regex) -> StartPredicate {
         .resolve_to_insn()
 }
 
+/// \return the bytes every match of `n` must begin with, if they are fewer than all of them.
+/// The match must consume at least one byte: a node that may match the empty string has none.
+pub fn first_bytes(n: &Node) -> Option<ByteBitmap> {
+    let bitmap = match compute_start_predicate(n)? {
+        AbstractStartPredicate::Arbitrary => return None,
+        AbstractStartPredicate::Sequence(bytes) => ByteBitmap::new(&bytes[..1.min(bytes.len())]),
+        AbstractStartPredicate::Set(bitmap) => *bitmap,
+    };
+    (bitmap.count_bits() > 0 && bitmap.count_bits() < 256).then_some(bitmap)
+}
+
 #[cfg(feature = "utf16")]
 pub use units::predicate_for_re as unit_predicate_for_re;
 

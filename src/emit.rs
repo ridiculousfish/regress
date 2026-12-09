@@ -361,7 +361,9 @@ impl Emitter {
                     let exit = self.next_offset();
                     // Fix up our jump targets.
                     match self.get_insn(alt_instruction_index) {
-                        Insn::Alt { secondary } => *secondary = right_branch_index,
+                        Insn::Alt { secondary } | Insn::AltFirst { secondary, .. } => {
+                            *secondary = right_branch_index
+                        }
                         _ => panic!("Should be an Alt instruction"),
                     }
                     match self.get_insn(jump_instruction_index) {
@@ -382,7 +384,20 @@ impl Emitter {
                     Node::Alt(left, right) => {
                         // Alternation is followed by the primary branch and has a jump to secondary
                         // branch. After primary branch, jump to the continuation.
-                        let alt_insn = self.emit_insn_offset(Insn::Alt { secondary: 0 });
+                        // When the primary branch must begin with one of a set of
+                        // bytes, the Alt carries them so a forward match can skip
+                        // the branch, as for each arm of a long list of keywords.
+                        let alt_insn = match startpredicate::first_bytes(left) {
+                            Some(bytes) => {
+                                let first = self.result.alt_first_bytes.len() as u32;
+                                self.result.alt_first_bytes.push(bytes);
+                                self.emit_insn_offset(Insn::AltFirst {
+                                    secondary: 0,
+                                    first,
+                                })
+                            }
+                            None => self.emit_insn_offset(Insn::Alt { secondary: 0 }),
+                        };
                         stack.push(Emitter::NodeAltMiddle {
                             alt_instruction_index: alt_insn,
                             right_node: right,
@@ -541,6 +556,7 @@ pub fn emit(n: &ir::Regex) -> Result<CompiledRegex, Error> {
             group_names: Box::new([]),
             flags: n.flags,
             start_pred: startpredicate::predicate_for_re(n),
+            alt_first_bytes: Vec::new(),
             #[cfg(feature = "utf16")]
             unit_start_pred: startpredicate::unit_predicate_for_re(n),
         },
@@ -565,4 +581,115 @@ pub fn emit(n: &ir::Regex) -> Result<CompiledRegex, Error> {
         result.group_names.is_empty() || result.group_names.len() == result.groups as usize
     );
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::emit;
+    use crate::api::{Flags, Regex};
+    use crate::insn::{CompiledRegex, Insn};
+    use crate::{optimizer, parse};
+    #[cfg(not(feature = "std"))]
+    use alloc::{string::String, vec::Vec};
+
+    fn compile(pattern: &str, flags: &str) -> Option<CompiledRegex> {
+        let flags = Flags::from(flags);
+        let mut ire = parse::try_parse(pattern.chars().map(u32::from), flags).ok()?;
+        if !flags.no_opt {
+            optimizer::optimize(&mut ire);
+        }
+        emit(&ire).ok()
+    }
+
+    #[cfg(not(feature = "utf16"))]
+    fn alt_firsts(cr: &CompiledRegex) -> usize {
+        cr.insns
+            .iter()
+            .filter(|insn| matches!(insn, Insn::AltFirst { .. }))
+            .count()
+    }
+
+    // With UTF-16 support, literals stay chars, whose first bytes are not computed.
+    #[cfg(not(feature = "utf16"))]
+    #[test]
+    fn alternatives_carry_their_first_bytes() {
+        let keywords = compile(r"\b(?:abs|accTime|acos|action|ab)\b", "").unwrap();
+        assert_eq!(alt_firsts(&keywords), 4);
+        assert_eq!(alt_firsts(&compile("(?:abs|acos)", "i").unwrap()), 1);
+        // A branch that may match the empty string can begin with anything.
+        assert_eq!(alt_firsts(&compile("(?:a?|b)", "").unwrap()), 0);
+        assert_eq!(alt_firsts(&compile("(?:(?=a)|b)", "").unwrap()), 0);
+        assert_eq!(alt_firsts(&compile("(?:.|b)", "s").unwrap()), 0);
+    }
+
+    /// Search every start offset with each AltFirst and with it as a plain Alt.
+    fn assert_same_matches(pattern: &str, flags: &str, texts: &[String]) {
+        let Some(cr) = compile(pattern, flags) else {
+            return;
+        };
+        let mut plain = cr.clone();
+        for insn in plain.insns.iter_mut() {
+            if let &mut Insn::AltFirst { secondary, .. } = insn {
+                *insn = Insn::Alt { secondary };
+            }
+        }
+        let (assisted, plain) = (Regex::from(cr), Regex::from(plain));
+        let spans = |m: crate::Match| (m.range, m.captures);
+
+        for text in texts {
+            for start in (0..=text.len()).filter(|&i| text.is_char_boundary(i)) {
+                assert_eq!(
+                    assisted
+                        .find_from(text, start)
+                        .map(spans)
+                        .collect::<Vec<_>>(),
+                    plain.find_from(text, start).map(spans).collect::<Vec<_>>(),
+                    "/{pattern}/{flags} from {start} over {text:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn first_bytes_never_hide_a_match() {
+        let patterns = [
+            r"\b(?:ab|abc|b|ca)\b",
+            r"(^|[\s.])(?:ab|ba|c)",
+            r"(?:ab|ba|c)+",
+            r"(?:ab|ba)*c",
+            r"(a|b)\1",
+            r"(?:a|é|😀)b",
+            r"(?:é|e)",
+            r"(?:k|x)",
+            r"(?<=(?:ab|b))c",
+            r"(?<!(?:ab|c))b",
+            r"(?=(?:ab|c))a",
+            r"(?:(?:a|b)|c)",
+            r"(?:a\b|b)",
+            r"(?:[^a]|a)b",
+            r"(?:\s|\.)ab",
+        ];
+        let alphabet = ['a', 'b', 'c', 'k', 'K', 'x', ' ', '.', '\n', 'é', 'E', '😀'];
+        let mut texts: Vec<String> = ["", "ab", " abc", "ba.ab", "é😀ab", "Kk"]
+            .iter()
+            .map(|s| String::from(*s))
+            .collect();
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        for len in 0..200 {
+            let text = (0..len % 12)
+                .map(|_| {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 7;
+                    seed ^= seed << 17;
+                    alphabet[(seed % alphabet.len() as u64) as usize]
+                })
+                .collect();
+            texts.push(text);
+        }
+        for pattern in patterns {
+            for flags in ["", "i", "m", "iu"] {
+                assert_same_matches(pattern, flags, &texts);
+            }
+        }
+    }
 }
