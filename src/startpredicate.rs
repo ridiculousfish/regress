@@ -111,21 +111,71 @@ impl AbstractStartPredicate {
     }
 }
 
-/// Compute any start-predicate for a node..
-/// If this returns None, then the instruction is conceptually zero-width (e.g.
-/// lookahead assertion) and does not contribute to the predicate.
-/// If this returns StartPredicate::Arbitrary, then there is no predicate.
-fn compute_start_predicate(n: &Node) -> Option<AbstractStartPredicate> {
-    let arbitrary = Some(AbstractStartPredicate::Arbitrary);
-    match n {
-        Node::ByteSequence(bytevec) => Some(AbstractStartPredicate::Sequence(bytevec.clone())),
-        Node::ByteSet(bytes) => Some(AbstractStartPredicate::Set(Box::new(ByteBitmap::new(
-            bytes,
-        )))),
+/// What a node can consume first.
+struct First {
+    /// The predicate for the first byte a match of the node consumes, or None if the node never
+    /// consumes anything.
+    pred: Option<AbstractStartPredicate>,
 
-        Node::Empty => arbitrary,
-        Node::Goal => arbitrary,
-        Node::BackRef { .. } => arbitrary,
+    /// Whether the node can match without consuming anything, so that what follows it may
+    /// supply the first byte.
+    nullable: bool,
+}
+
+impl First {
+    fn consumes(pred: AbstractStartPredicate) -> Self {
+        First {
+            pred: Some(pred),
+            nullable: false,
+        }
+    }
+
+    fn zero_width() -> Self {
+        First {
+            pred: None,
+            nullable: true,
+        }
+    }
+
+    fn arbitrary() -> Self {
+        Self::consumes(AbstractStartPredicate::Arbitrary)
+    }
+}
+
+/// \return the disjunction of two optional predicates, where None contributes nothing.
+fn union(
+    x: Option<AbstractStartPredicate>,
+    y: Option<AbstractStartPredicate>,
+) -> Option<AbstractStartPredicate> {
+    match (x, y) {
+        (None, y) => y,
+        (x, None) => x,
+        (Some(x), Some(y)) => Some(AbstractStartPredicate::disjunction(x, y)),
+    }
+}
+
+/// Compute what a node can begin by consuming.
+/// Zero-width assertions consume nothing, so the nodes after them decide. A node that may match
+/// the empty string contributes its own first bytes and lets the nodes after it add theirs.
+fn compute_first(n: &Node) -> First {
+    match n {
+        Node::ByteSequence(bytevec) if bytevec.is_empty() => First::zero_width(),
+        Node::ByteSequence(bytevec) => {
+            First::consumes(AbstractStartPredicate::Sequence(bytevec.clone()))
+        }
+        Node::ByteSet(bytes) => First::consumes(AbstractStartPredicate::Set(Box::new(
+            ByteBitmap::new(bytes),
+        ))),
+
+        Node::Empty => First::zero_width(),
+        Node::Goal => First::arbitrary(),
+        Node::BackRef { .. } => First::arbitrary(),
+
+        Node::Char { c } => {
+            First::consumes(AbstractStartPredicate::Set(Box::new(ByteBitmap::new(&[
+                utf8_first_byte(*c),
+            ]))))
+        }
 
         Node::CharSet(chars) => {
             // Pick the first bytes out.
@@ -133,66 +183,60 @@ fn compute_start_predicate(n: &Node) -> Option<AbstractStartPredicate> {
                 .iter()
                 .map(|&c| utf8_first_byte(c))
                 .collect::<Vec<_>>();
-            Some(AbstractStartPredicate::Set(Box::new(ByteBitmap::new(
+            First::consumes(AbstractStartPredicate::Set(Box::new(ByteBitmap::new(
                 &bytes,
             ))))
         }
 
         // StringSets come from TC39 "sequence properties" and are very rare - not worth optimizing.
-        Node::StringSet { .. } => arbitrary,
-
-        // We assume that most char nodes have been optimized to ByteSeq or AnyBytes2, so skip
-        // these.
-        // TODO: we could support icase through bitmap of de-folded first bytes.
-        Node::Char { .. } => arbitrary,
-
-        // Cats return the first non-None value, if any.
-        Node::Cat(nodes) => nodes.iter().filter_map(compute_start_predicate).next(),
+        Node::StringSet { .. } => First::arbitrary(),
 
         // MatchAny (aka .) is too common to do a fast prefix search for.
-        Node::MatchAny => arbitrary,
+        Node::MatchAny => First::arbitrary(),
+        Node::MatchAnyExceptLineTerminator => First::arbitrary(),
 
-        // MatchAnyExceptLineTerminator (aka .) is too common to do a fast prefix search for.
-        Node::MatchAnyExceptLineTerminator => arbitrary,
+        // Assertions consume nothing.
+        Node::Anchor { .. } => First::zero_width(),
+        Node::WordBoundary { .. } => First::zero_width(),
+        Node::LookaroundAssertion { .. } => First::zero_width(),
 
-        // TODO: can probably exploit some of these.
-        Node::Anchor { .. } => arbitrary,
-        Node::WordBoundary { .. } => arbitrary,
-
-        // Capture groups delegate to their contents.
-        Node::CaptureGroup { contents, .. } => compute_start_predicate(contents),
-
-        // Zero-width assertions are one of the few instructions that impose no start predicate.
-        Node::LookaroundAssertion { .. } => None,
-
-        Node::Loop { loopee, quant, .. } => {
-            // TODO: we could try to join two predicates if the loop were optional.
-            if quant.min > 0 {
-                compute_start_predicate(loopee)
-            } else {
-                arbitrary
+        // A Cat collects the first bytes of its nodes up to and including the first one that
+        // must consume.
+        Node::Cat(nodes) => {
+            let mut pred = None;
+            for node in nodes {
+                let first = compute_first(node);
+                pred = union(pred, first.pred);
+                if !first.nullable {
+                    return First {
+                        pred,
+                        nullable: false,
+                    };
+                }
+            }
+            First {
+                pred,
+                nullable: true,
             }
         }
 
-        Node::Loop1CharBody { loopee, quant } => {
-            // TODO: we could try to join two predicates if the loop were optional.
-            if quant.min > 0 {
-                compute_start_predicate(loopee)
-            } else {
-                arbitrary
+        // Capture groups delegate to their contents.
+        Node::CaptureGroup { contents, .. } => compute_first(contents),
+
+        Node::Loop { loopee, quant, .. } | Node::Loop1CharBody { loopee, quant } => {
+            let first = compute_first(loopee);
+            First {
+                pred: first.pred,
+                nullable: first.nullable || quant.min == 0,
             }
         }
 
         // This one is interesting - we compute the disjunction of the predicates of our two arms.
         Node::Alt(left, right) => {
-            if let (Some(x), Some(y)) = (
-                compute_start_predicate(left),
-                compute_start_predicate(right),
-            ) {
-                Some(AbstractStartPredicate::disjunction(x, y))
-            } else {
-                // This indicates that one of our branches could match the empty string.
-                arbitrary
+            let (left, right) = (compute_first(left), compute_first(right));
+            First {
+                pred: union(left.pred, right.pred),
+                nullable: left.nullable || right.nullable,
             }
         }
 
@@ -206,8 +250,7 @@ fn compute_start_predicate(n: &Node) -> Option<AbstractStartPredicate> {
             } else {
                 &bc.cps
             };
-            let bitmap = cps_to_first_byte_bitmap(cps);
-            Some(AbstractStartPredicate::Set(bitmap))
+            First::consumes(AbstractStartPredicate::Set(cps_to_first_byte_bitmap(cps)))
         }
     }
 }
@@ -222,7 +265,13 @@ pub fn predicate_for_re(re: &ir::Regex) -> StartPredicate {
         return StartPredicate::StartAnchored;
     }
 
-    compute_start_predicate(&re.node)
+    // A regex that can match the empty string can match at any position.
+    let first = compute_first(&re.node);
+    if first.nullable {
+        return StartPredicate::Arbitrary;
+    }
+    first
+        .pred
         .unwrap_or(AbstractStartPredicate::Arbitrary)
         .resolve_to_insn()
 }
@@ -334,7 +383,7 @@ mod units {
         }
     }
 
-    /// Compute any start predicate for a node, as `compute_start_predicate`
+    /// Compute any start predicate for a node, as `compute_first`
     /// does for bytes. None means the node is zero-width.
     fn compute(n: &Node) -> Option<Units> {
         let arbitrary = Some(Units::Arbitrary);
@@ -587,6 +636,127 @@ mod units {
                 for flags in ["", "i", "u", "iu"] {
                     assert_same_matches(pattern, flags, &texts);
                 }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::api::{Flags, Regex};
+    use crate::insn::{CompiledRegex, StartPredicate};
+    use crate::{emit, optimizer, parse};
+    #[cfg(not(feature = "std"))]
+    use alloc::{string::String, vec::Vec};
+
+    fn compile(pattern: &str, flags: &str) -> Option<CompiledRegex> {
+        let flags = Flags::from(flags);
+        let mut ire = parse::try_parse(pattern.chars().map(u32::from), flags).ok()?;
+        if !flags.no_opt {
+            optimizer::optimize(&mut ire);
+        }
+        emit::emit(&ire).ok()
+    }
+
+    fn is_arbitrary(pattern: &str, flags: &str) -> bool {
+        matches!(
+            compile(pattern, flags).unwrap().start_pred,
+            StartPredicate::Arbitrary
+        )
+    }
+
+    #[test]
+    fn assertions_do_not_hide_what_follows() {
+        assert!(!is_arbitrary(r"\bfoo", ""));
+        assert!(!is_arbitrary(r"\b(?:abs|acos|action)\b", ""));
+        assert!(!is_arbitrary(r"(?:^|\s)foo", ""));
+        assert!(!is_arbitrary(r"(^|[\s;|&])(?:add|apt)", ""));
+        assert!(!is_arbitrary(r"(^|\s)foo", "m"));
+        assert!(!is_arbitrary(r"(?:x)?abc", ""));
+        assert!(!is_arbitrary(r"a?b", ""));
+        assert!(!is_arbitrary(r"(?<=x)\bfoo", ""));
+        assert!(!is_arbitrary("é", ""));
+
+        // These can match the empty string, so they can match anywhere.
+        assert!(is_arbitrary(r"\b", ""));
+        assert!(is_arbitrary(r"a?", ""));
+        assert!(is_arbitrary(r"$|a", ""));
+        assert!(is_arbitrary(r"(?:^|x)", ""));
+        assert!(is_arbitrary(r"(?=a)", ""));
+    }
+
+    /// Search every start offset with and without the predicate.
+    fn assert_same_matches(pattern: &str, flags: &str, texts: &[String]) {
+        let Some(cr) = compile(pattern, flags) else {
+            return;
+        };
+        let mut unassisted = cr.clone();
+        unassisted.start_pred = StartPredicate::Arbitrary;
+        let (assisted, unassisted) = (Regex::from(cr), Regex::from(unassisted));
+        let spans = |m: crate::Match| (m.range, m.captures);
+
+        for text in texts {
+            for start in (0..=text.len()).filter(|&i| text.is_char_boundary(i)) {
+                assert_eq!(
+                    assisted
+                        .find_from(text, start)
+                        .map(spans)
+                        .collect::<Vec<_>>(),
+                    unassisted
+                        .find_from(text, start)
+                        .map(spans)
+                        .collect::<Vec<_>>(),
+                    "/{pattern}/{flags} from {start} over {text:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn predicates_never_hide_a_match() {
+        let patterns = [
+            r"\bab",
+            r"\Bab",
+            r"\b(?:ab|ba|c)\b",
+            r"(?:^|\s)ab",
+            r"(^|[\s;|&])(?:ab|c)",
+            r"(\s|\.|^)(?:ab|c)",
+            r"^ab|c",
+            r"ab$|c",
+            r"(?=a)ab",
+            r"(?!a)b",
+            r"(?<=a)b",
+            r"(?<!a)b",
+            r"(?:x)?ab",
+            r"x*ab",
+            r"(?:x|)ab",
+            r"(a)?\1b",
+            r"a?b?c",
+            r"(?:\b|\s)k",
+            r"é|b",
+            r"\bé",
+            r"😀|a",
+        ];
+        let alphabet = ['a', 'b', 'c', 'k', 'K', 'x', ' ', '.', ';', '\n', 'é', '😀'];
+        let mut texts: Vec<String> = ["", "ab", " ab", "xab.c", "ba ab\nab", "é😀ab"]
+            .iter()
+            .map(|s| String::from(*s))
+            .collect();
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        for len in 0..200 {
+            let text = (0..len % 12)
+                .map(|_| {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 7;
+                    seed ^= seed << 17;
+                    alphabet[(seed % alphabet.len() as u64) as usize]
+                })
+                .collect();
+            texts.push(text);
+        }
+        for pattern in patterns {
+            for flags in ["", "i", "m"] {
+                assert_same_matches(pattern, flags, &texts);
             }
         }
     }
