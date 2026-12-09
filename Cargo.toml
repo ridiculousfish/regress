@@ -9,6 +9,14 @@ keywords = ["regex", "regexp"]
 edition = "2024"
 readme = "README.md"
 
+[[test]]
+name = "unicode_property_escapes"
+required-features = ["property-escapes"]
+
+[[test]]
+name = "unicodesets"
+required-features = ["property-escapes"]
+
 [workspace]
 members = ["regress-tool", "gen-unicode", "."]
 default-members = ["regress-tool", "."]
@@ -16,7 +24,7 @@ default-members = ["regress-tool", "."]
 [profile.release]
 
 [features]
-default = ["backend-pikevm", "std"]
+default = ["backend-pikevm", "property-escapes", "std"]
 
 std = ["memchr/std"]
 
@@ -34,6 +42,10 @@ prohibit-unsafe = []
 
 # Enables UTF-16 support. This disables some optimizations, so it should only be used when necessary.
 utf16 = []
+
+# Enables Unicode property escapes such as \p{Letter}. Without it they are a syntax error, and
+# the Unicode property tables are left out of the binary.
+property-escapes = []
 
 # Enables Pattern trait implementation for str::find, str::contains, etc.
 pattern = []

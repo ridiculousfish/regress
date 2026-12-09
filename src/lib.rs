@@ -190,6 +190,8 @@ mod scm;
 mod startpredicate;
 mod types;
 mod unicode;
+// Without property escapes only the case tables are used; the generated rest is left unlinked.
+#[cfg_attr(not(feature = "property-escapes"), allow(dead_code))]
 mod unicodetables;
 
 #[cfg(feature = "backend-pikevm")]

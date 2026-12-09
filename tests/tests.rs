@@ -193,6 +193,7 @@ fn group_modifier_backref_icase() {
     test_with_configs(group_modifier_backref_icase_tc)
 }
 
+#[cfg(feature = "property-escapes")]
 fn unicode_property_escape_icase_tc(tc: TestConfig) {
     // \p{Lu} matches uppercase letters. With icase flag, it should also match lowercase.
     let re = tc.compilef(r"^\p{Lu}+$", "iu");
@@ -223,6 +224,7 @@ fn unicode_property_escape_icase_tc(tc: TestConfig) {
 }
 
 #[test]
+#[cfg(feature = "property-escapes")]
 fn unicode_property_escape_icase() {
     test_with_configs(unicode_property_escape_icase_tc)
 }
@@ -1638,10 +1640,12 @@ fn run_regexp_unicode_escape_tc(tc: TestConfig) {
 }
 
 #[test]
+#[cfg(feature = "property-escapes")]
 fn run_regexp_unicode_property_classes() {
     test_with_configs(run_regexp_unicode_property_classes_tc)
 }
 
+#[cfg(feature = "property-escapes")]
 #[rustfmt::skip]
 fn run_regexp_unicode_property_classes_tc(tc: TestConfig) {
     // TODO: tests
@@ -1799,10 +1803,12 @@ fn property_escapes_invalid() {
 }
 
 #[test]
+#[cfg(feature = "property-escapes")]
 fn unicode_escape_property_binary_ascii() {
     test_with_configs(unicode_escape_property_binary_ascii_tc)
 }
 
+#[cfg(feature = "property-escapes")]
 fn unicode_escape_property_binary_ascii_tc(tc: TestConfig) {
     const CODE_POINTS: [&str; 7] = [
         "\u{0}", "\u{A}", "\u{17}", "\u{2A}", "\u{3C}", "\u{63}", "\u{7F}",
@@ -1817,10 +1823,12 @@ fn unicode_escape_property_binary_ascii_tc(tc: TestConfig) {
 }
 
 #[test]
+#[cfg(feature = "property-escapes")]
 fn unicode_escape_property_binary_any() {
     test_with_configs(unicode_escape_property_binary_any_tc)
 }
 
+#[cfg(feature = "property-escapes")]
 fn unicode_escape_property_binary_any_tc(tc: TestConfig) {
     const CODE_POINTS: [&str; 7] = [
         "\u{0}",
@@ -1841,10 +1849,12 @@ fn unicode_escape_property_binary_any_tc(tc: TestConfig) {
 }
 
 #[test]
+#[cfg(feature = "property-escapes")]
 fn unicode_escape_property_binary_assigned() {
     test_with_configs(unicode_escape_property_binary_assigned_tc)
 }
 
+#[cfg(feature = "property-escapes")]
 fn unicode_escape_property_binary_assigned_tc(tc: TestConfig) {
     const CODE_POINTS: [&str; 6] = [
         "\u{377}",
@@ -3046,6 +3056,7 @@ fn test_duplicate_named_groups_distinct_alternations_backref_tc(tc: TestConfig) 
 }
 
 #[test]
+#[cfg(feature = "property-escapes")]
 fn test_regression_142() {
     // Regression test for issue #142.
     use regress::Regex;
@@ -3194,4 +3205,12 @@ fn test_find_from_char_boundaries() {
     assert_eq!(re.find_from_ascii("😀", 3).next().unwrap().range(), 3..4);
     // An out-of-range ascii start likewise yields no matches, not a panic.
     assert!(re.find_from_ascii("abc", 4).next().is_none());
+}
+
+#[test]
+#[cfg(not(feature = "property-escapes"))]
+fn property_escapes_are_syntax_errors_without_the_feature() {
+    test_parse_fails_flags(r"\p{L}", "u");
+    test_parse_fails_flags(r"\P{Script=Greek}", "u");
+    test_parse_fails_flags(r"[\p{ASCII}--a]", "v");
 }
