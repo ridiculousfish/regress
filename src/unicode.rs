@@ -1,9 +1,11 @@
 use crate::codepointset::{CodePointSet, Interval};
+use crate::unicodetables::{FOLDS, TO_UPPERCASE};
+#[cfg(feature = "property-escapes")]
 use crate::unicodetables::{
-    FOLDS, TO_UPPERCASE, binary_property_ranges, general_category_property_value_ranges,
-    script_extensions_value_ranges, script_value_ranges, string_property_sets,
-    unicode_property_binary_from_str, unicode_property_value_general_category_from_str,
-    unicode_property_value_script_from_str, unicode_string_property_from_str,
+    binary_property_ranges, general_category_property_value_ranges, script_extensions_value_ranges,
+    script_value_ranges, string_property_sets, unicode_property_binary_from_str,
+    unicode_property_value_general_category_from_str, unicode_property_value_script_from_str,
+    unicode_string_property_from_str,
 };
 use crate::util::SliceHelp;
 #[cfg(not(feature = "std"))]
@@ -349,6 +351,7 @@ pub fn add_icase_code_points(mut input: CodePointSet) -> CodePointSet {
     input
 }
 
+#[cfg_attr(not(feature = "property-escapes"), allow(dead_code))]
 pub(crate) enum PropertyEscapeKind {
     CharacterClass(&'static [Interval]),
     StringSet(&'static [&'static [u32]]),
@@ -372,6 +375,17 @@ pub(crate) fn unicode_property_name_from_str(s: &str) -> Option<UnicodePropertyN
     }
 }
 
+// Without property escapes, \p{...} is a syntax error and the tables behind it are not linked.
+#[cfg(not(feature = "property-escapes"))]
+pub(crate) fn unicode_property_from_str(
+    _s: &str,
+    _name: Option<UnicodePropertyName>,
+    _unicode_sets: bool,
+) -> Option<PropertyEscapeKind> {
+    None
+}
+
+#[cfg(feature = "property-escapes")]
 pub(crate) fn unicode_property_from_str(
     s: &str,
     name: Option<UnicodePropertyName>,
