@@ -5,6 +5,7 @@ use crate::bytesearch;
 use crate::cursor;
 use crate::cursor::{Backward, Direction, Forward};
 use crate::exec;
+use crate::exec::{StepCounter, UNITS_PER_STEP, Unchecked};
 use crate::indexing::{AsciiInput, InputIndexer, Utf8Input};
 use crate::insn::StartPredicate;
 #[cfg(feature = "utf16")]
@@ -131,7 +132,7 @@ struct State<Position: PositionType> {
 }
 
 #[derive(Debug)]
-pub(crate) struct MatchAttempter<'a, Input: InputIndexer> {
+pub(crate) struct MatchAttempter<'a, Input: InputIndexer, S: StepCounter = Unchecked> {
     re: &'a CompiledRegex,
     /// `re.loop1char_ips`, held directly to save a pointer hop on every 1-char
     /// loop retry.
@@ -141,13 +142,22 @@ pub(crate) struct MatchAttempter<'a, Input: InputIndexer> {
     /// Backtracking steps left before this attempter gives up, or `u64::MAX`
     /// for "unlimited" — the default, and the historical behaviour.
     budget: u64,
-    /// Set when [`Self::budget`] ran out during the last attempt, so a caller
-    /// can tell "gave up" apart from "no match".
+    /// Set when [`Self::budget`] ran out, or [`Self::steps`] was told to stop,
+    /// during the last attempt, so a caller can tell "gave up" apart from "no
+    /// match".
     pub(crate) budget_exhausted: bool,
+    /// Counts the steps of a checked search. Unchecked searches count none.
+    steps: S,
 }
 
 impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
     pub(crate) fn new(re: &'a CompiledRegex, entry: Input::Position) -> Self {
+        Self::with_steps(re, entry, Unchecked)
+    }
+}
+
+impl<'a, Input: InputIndexer, S: StepCounter> MatchAttempter<'a, Input, S> {
+    pub(crate) fn with_steps(re: &'a CompiledRegex, entry: Input::Position, steps: S) -> Self {
         Self {
             re,
             loop1char_ips: &re.loop1char_ips,
@@ -158,6 +168,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
             },
             budget: u64::MAX,
             budget_exhausted: false,
+            steps,
         }
     }
 
@@ -198,17 +209,25 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
 
     /// Charge one backtrack against the budget.
     ///
-    /// `false` means the budget is spent and the attempt must unwind. Charged
-    /// on the backtrack path, not the instruction path: forward progress is
-    /// bounded by the subject, only backtracking is not.
+    /// `false` means the budget is spent, or a checked search was told to
+    /// stop, and the attempt must unwind. Charged on the backtrack path, not
+    /// the instruction path: forward progress is bounded by the subject, only
+    /// backtracking is not.
     #[inline(always)]
     fn charge_backtrack(&mut self) -> bool {
-        if self.budget == 0 {
+        if self.budget == 0 || self.steps.stopped() {
             self.budget_exhausted = true;
             return false;
         }
         self.budget -= 1;
         true
+    }
+
+    /// Charge a checked search for `units` code units walked or compared at
+    /// once. If that tells it to stop, the next instruction stops it.
+    #[inline(always)]
+    fn charge_units(&mut self, units: usize) {
+        let _ = self.steps.charge(units);
     }
 
     #[inline(always)]
@@ -321,7 +340,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
             }
             (true, false) => {
                 // Only entering is viable.
-                MatchAttempter::prepare_to_enter_loop(
+                Self::prepare_to_enter_loop(
                     &mut self.bts,
                     pos,
                     loop_fields.loop_id,
@@ -346,7 +365,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                     ip: loop_not_taken_ip as u32,
                     pos,
                 });
-                MatchAttempter::prepare_to_enter_loop(
+                Self::prepare_to_enter_loop(
                     &mut self.bts,
                     pos,
                     loop_fields.loop_id,
@@ -525,6 +544,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         let mut n = left.min(LOOP1CHAR_CHUNK_ITERS);
         let (mut start, mut end) =
             Self::with_scm_loop_impl(self.re, input, pos, min, min + n, dir, ip)?;
+        self.charge_units(distance::<Dir, _>(pos, end));
         loop {
             let span = distance::<Dir, _>(start, end);
             debug_assert!(span <= 4 * LOOP1CHAR_CHUNK_ITERS, "Chunk too long");
@@ -545,6 +565,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
             n = left.min(LOOP1CHAR_CHUNK_ITERS);
             start = end;
             (_, end) = Self::with_scm_loop_impl(self.re, input, start, 0, n, dir, ip)?;
+            self.charge_units(distance::<Dir, _>(start, end));
         }
     }
 
@@ -564,6 +585,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         ip: IP,
     ) -> Option<Input::Position> {
         let (min_pos, _) = Self::with_scm_loop_impl(self.re, input, pos, min, min, dir, ip)?;
+        self.charge_units(distance::<Dir, _>(pos, min_pos));
         if min < max {
             // Count the iterations the quantifier still allows, or 0 if it is
             // unbounded. The optimizer keeps bounded counts within a u32.
@@ -728,13 +750,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                         entering || loop_data.iters >= 1,
                         "Continuing a run of a loop that has not been entered"
                     );
-                    MatchAttempter::prepare_to_enter_loop(
-                        &mut self.bts,
-                        *pos,
-                        loop_id,
-                        loop_data,
-                        entering,
-                    );
+                    Self::prepare_to_enter_loop(&mut self.bts, *pos, loop_id, loop_data, entering);
                     return true;
                 }
 
@@ -830,6 +846,12 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                             break 'backtrack;
                         }
                     };
+                }
+
+                // A checked search counts a step for every instruction, and
+                // stops at the next one once told to.
+                if self.steps.charge(UNITS_PER_STEP) {
+                    break 'backtrack;
                 }
 
                 match re.insns.iat(ip) {
@@ -1026,6 +1048,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                         // Note we may be in the capture group we are examining, e.g. /(abc\1)/.
                         let matched;
                         if let Some(orig_range) = cg.as_range() {
+                            self.charge_units(orig_range.end - orig_range.start);
                             if icase {
                                 matched = matchers::backref_icase(input, dir, orig_range, &mut pos);
                             } else {
@@ -1148,8 +1171,9 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
             // A break 'backtrack will jump here.
             //
             // The one place a backtrack is taken, so the one place to charge
-            // the budget. Running out unwinds to the sentinel and reports no
-            // match, with `budget_exhausted` set.
+            // the budget, and where a checked search that was told to stop
+            // gives up. Either unwinds to the sentinel and reports no match,
+            // with `budget_exhausted` set.
             if !self.charge_backtrack() {
                 self.bts.truncate(1);
                 return None;
@@ -1174,19 +1198,18 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
 }
 
 #[derive(Debug)]
-pub struct BacktrackExecutor<'r, Input: InputIndexer> {
+pub struct BacktrackExecutor<'r, Input: InputIndexer, S: StepCounter = Unchecked> {
     input: Input,
-    matcher: MatchAttempter<'r, Input>,
+    matcher: MatchAttempter<'r, Input, S>,
 }
 
-#[cfg(feature = "utf16")]
-impl<'r, Input: InputIndexer> BacktrackExecutor<'r, Input> {
-    pub(crate) fn new(input: Input, matcher: MatchAttempter<'r, Input>) -> Self {
+impl<'r, Input: InputIndexer, S: StepCounter> BacktrackExecutor<'r, Input, S> {
+    pub(crate) fn new(input: Input, matcher: MatchAttempter<'r, Input, S>) -> Self {
         Self { input, matcher }
     }
 }
 
-impl<Input: InputIndexer> BacktrackExecutor<'_, Input> {
+impl<Input: InputIndexer, S: StepCounter> BacktrackExecutor<'_, Input, S> {
     fn successful_match(&mut self, start: Input::Position, end: Input::Position) -> Match {
         // We want to simultaneously map our groups to offsets, and clear the groups.
         // A for loop is the easiest way to do this while satisfying the borrow checker.
@@ -1307,14 +1330,14 @@ impl<Input: InputIndexer> BacktrackExecutor<'_, Input> {
         self.matcher.set_backtrack_budget(budget);
     }
 
-    /// Did the last search stop because the budget ran out rather than because
-    /// there is no match?
+    /// Did the last search stop because the budget ran out, or a checked search
+    /// was told to stop, rather than because there is no match?
     pub fn budget_exhausted(&self) -> bool {
         self.matcher.budget_exhausted
     }
 }
 
-impl<Input: InputIndexer> exec::MatchProducer for BacktrackExecutor<'_, Input> {
+impl<Input: InputIndexer, S: StepCounter> exec::MatchProducer for BacktrackExecutor<'_, Input, S> {
     type Position = Input::Position;
 
     fn initial_position(&self, offset: usize) -> Option<Self::Position> {

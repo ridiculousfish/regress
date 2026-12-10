@@ -26,6 +26,7 @@ use alloc::{
 };
 use core::{fmt, iter::FusedIterator, str::FromStr};
 
+pub use exec::Checkpoint;
 pub use parse::Error;
 
 /// Flags used to control regex parsing.
@@ -149,14 +150,16 @@ pub type Matches<'r, 't> = exec::Matches<backends::DefaultExecutor<'r, 't>>;
 /// only.
 pub type AsciiMatches<'r, 't> = exec::Matches<backends::DefaultAsciiExecutor<'r, 't>>;
 
-/// The outcome of a budgeted search — see [`Regex::find_from_budgeted`].
+/// The outcome of a budgeted or checked search — see
+/// [`Regex::find_from_budgeted`] and [`Regex::find_from_checked`].
 #[derive(Debug, Clone)]
 pub enum BudgetedMatch {
     /// A match was found.
     Match(Match),
     /// The search completed and there is no match.
     NoMatch,
-    /// The backtracking budget ran out; the answer is unknown.
+    /// The backtracking budget ran out, or the checkpoint said to stop; the
+    /// answer is unknown.
     BudgetExhausted,
 }
 
@@ -496,6 +499,58 @@ impl Regex {
         run_budgeted(exec, start, budget)
     }
 
+    /// Search `text` from byte offset `start`, asking `checkpoint` every
+    /// `every` steps whether to go on.
+    ///
+    /// A budget of backtracks bounds how much a search may backtrack, not how
+    /// long it runs: work between two backtracks is free, and a search that
+    /// ran out cannot be resumed. An embedder that must stop a search on a
+    /// deadline, or when another thread asks it to (as a JavaScript engine
+    /// does to terminate a script), can instead give the search a
+    /// [`Checkpoint`] to ask, such as a closure that reads a clock or a flag.
+    ///
+    /// A step is one instruction run, including the one each backtrack
+    /// resumes at; a one-character loop or a backreference also takes one step
+    /// per 16 code units it walks or compares. Once the checkpoint returns false, the search stops, including
+    /// from inside a lookaround, and returns
+    /// [`BudgetedMatch::BudgetExhausted`]. Otherwise the result is that of
+    /// `find_from(text, start).next()`.
+    ///
+    /// The checkpoint is per call; [`Regex::find`] and the iterators are
+    /// unaffected and count no steps.
+    ///
+    /// ```rust
+    /// use regress::{BudgetedMatch, Regex};
+    /// use std::time::{Duration, Instant};
+    /// let re = Regex::new(r"^(a+)+$").unwrap();
+    /// let hay = "a".repeat(40) + "!";
+    /// let deadline = Instant::now() + Duration::from_millis(10);
+    /// assert!(matches!(
+    ///     re.find_from_checked(&hay, 0, 10_000, || Instant::now() < deadline),
+    ///     BudgetedMatch::BudgetExhausted
+    /// ));
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics if `start` is not on a UTF-8 character boundary of `text`, as
+    /// for [`Regex::find_from`]. An out-of-range `start` is
+    /// [`BudgetedMatch::NoMatch`].
+    pub fn find_from_checked<C: Checkpoint>(
+        &self,
+        text: &str,
+        start: usize,
+        every: usize,
+        checkpoint: C,
+    ) -> BudgetedMatch {
+        assert!(
+            start >= text.len() || text.is_char_boundary(start),
+            "start index is not on a char boundary"
+        );
+        let input = indexing::Utf8Input::new(text, self.cr.flags.unicode_or_unicode_sets());
+        run_checked(&self.cr, input, start, every, checkpoint)
+    }
+
     /// Searches `text`, returning an iterator over non-overlapping matches.
     /// Note that the resulting Iterator borrows both the regex `'r` and the
     /// input string as `'t`.
@@ -731,6 +786,41 @@ impl Regex {
             MatchAttempter::new(&self.cr, input.left_end()),
         );
         run_budgeted(exec, start, budget)
+    }
+
+    /// Search UTF-16 `text` from code unit index `start`, asking `checkpoint`
+    /// every `every` steps whether to go on. The checked counterpart of
+    /// [`Regex::find_from_utf16`]; see [`Regex::find_from_checked`] for how
+    /// the checkpoint is asked.
+    ///
+    /// If `start` is the low surrogate of a surrogate pair, searching begins
+    /// at the pair's high surrogate, as for [`Regex::find_from_utf16`].
+    #[cfg(feature = "utf16")]
+    pub fn find_from_utf16_checked<C: Checkpoint>(
+        &self,
+        text: &[u16],
+        start: usize,
+        every: usize,
+        checkpoint: C,
+    ) -> BudgetedMatch {
+        let input = Utf16Input::new(text, self.cr.flags.unicode_or_unicode_sets());
+        run_checked(&self.cr, input, input.match_start(start), every, checkpoint)
+    }
+
+    /// Search UCS-2 `text` from code unit index `start`, asking `checkpoint`
+    /// every `every` steps whether to go on. The checked counterpart of
+    /// [`Regex::find_from_ucs2`]; see [`Regex::find_from_checked`] for how
+    /// the checkpoint is asked.
+    #[cfg(feature = "utf16")]
+    pub fn find_from_ucs2_checked<C: Checkpoint>(
+        &self,
+        text: &[u16],
+        start: usize,
+        every: usize,
+        checkpoint: C,
+    ) -> BudgetedMatch {
+        let input = Ucs2Input::new(text, self.cr.flags.unicode_or_unicode_sets());
+        run_checked(&self.cr, input, start, every, checkpoint)
     }
 
     /// Replaces the first match of the regex in `text` with the replacement string.
@@ -1040,8 +1130,34 @@ fn run_budgeted<Input: indexing::InputIndexer>(
     start: usize,
     budget: u64,
 ) -> BudgetedMatch {
-    use crate::exec::MatchProducer;
     exec.set_backtrack_budget(budget);
+    run_once(exec, start)
+}
+
+/// Run a single checked search from `start`. Shared by the
+/// `find_from*_checked` methods.
+fn run_checked<Input: indexing::InputIndexer, C: Checkpoint>(
+    re: &CompiledRegex,
+    input: Input,
+    start: usize,
+    every: usize,
+    checkpoint: C,
+) -> BudgetedMatch {
+    let steps = exec::CheckedSteps::new(checkpoint, every);
+    let exec = classicalbacktrack::BacktrackExecutor::new(
+        input,
+        classicalbacktrack::MatchAttempter::with_steps(re, input.left_end(), steps),
+    );
+    run_once(exec, start)
+}
+
+/// Run a single search from `start` that may give up, and tell giving up
+/// apart from finding no match.
+fn run_once<Input: indexing::InputIndexer, S: exec::StepCounter>(
+    mut exec: classicalbacktrack::BacktrackExecutor<'_, Input, S>,
+    start: usize,
+) -> BudgetedMatch {
+    use crate::exec::MatchProducer;
     let Some(pos) = exec.initial_position(start) else {
         return BudgetedMatch::NoMatch;
     };
