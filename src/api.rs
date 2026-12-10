@@ -11,7 +11,7 @@ use crate::types::MAX_CAPTURE_GROUPS;
 use crate::{
     classicalbacktrack::MatchAttempter,
     exec::MatchProducer,
-    indexing::{InputIndexer, Ucs2Input, Utf16Input},
+    indexing::{InputIndexer, Latin1Input, Ucs2Input, Utf16Input},
 };
 
 #[cfg(feature = "backend-pikevm")]
@@ -599,6 +599,39 @@ impl Regex {
         )
     }
 
+    /// Returns an iterator for matches found in Latin-1 `text` starting at
+    /// index `start`.
+    ///
+    /// Each byte of `text` is one code point, U+0000 through U+00FF, as in a
+    /// JavaScript string whose code units all fit in a byte. Matching gives
+    /// the same results as widening `text` to `u16` and calling
+    /// [`Regex::find_from_ucs2`], without the copy. Indexes in the returned
+    /// matches are byte indexes into `text`.
+    ///
+    /// ```rust
+    /// use regress::Regex;
+    /// let re = Regex::new(r"\w+").unwrap();
+    /// let text = b"caf\xE9 au lait"; // "café au lait" in Latin-1
+    /// let words: Vec<_> = re.find_from_latin1(text, 0).map(|m| m.range()).collect();
+    /// assert_eq!(words, vec![0..3, 5..7, 8..12]);
+    /// ```
+    #[cfg(feature = "utf16")]
+    pub fn find_from_latin1<'r, 't>(
+        &'r self,
+        text: &'t [u8],
+        start: usize,
+    ) -> exec::Matches<super::classicalbacktrack::BacktrackExecutor<'r, indexing::Latin1Input<'t>>>
+    {
+        let input = Latin1Input::new(text, self.cr.flags.unicode_or_unicode_sets());
+        exec::Matches::new(
+            super::classicalbacktrack::BacktrackExecutor::new(
+                input,
+                MatchAttempter::new(&self.cr, input.left_end()),
+            ),
+            start,
+        )
+    }
+
     /// Attempts to match `text` at exactly the specified UTF-16 code unit index `start`.
     ///
     /// Returns `Some(Match)` only if a match begins at `start`, except as
@@ -682,6 +715,34 @@ impl Regex {
         exec.match_at(pos)
     }
 
+    /// Attempts to match Latin-1 `text` at exactly the byte index `start`.
+    ///
+    /// See [`Regex::find_from_latin1`] for how `text` is interpreted.
+    /// Returns `Some(Match)` only if a match begins at `start`.
+    /// Returns `None` if no match exists at that position, without searching forward.
+    /// An out-of-range `start` (`start > text.len()`) safely returns `None`.
+    ///
+    /// ```rust
+    /// use regress::Regex;
+    /// let re = Regex::new(r"\xE9").unwrap();
+    /// let text = b"caf\xE9";
+    /// assert_eq!(re.match_at_latin1(text, 3).unwrap().range(), 3..4);
+    /// assert!(re.match_at_latin1(text, 0).is_none());
+    /// ```
+    #[cfg(feature = "utf16")]
+    pub fn match_at_latin1(&self, text: &[u8], start: usize) -> Option<Match> {
+        if start > text.len() {
+            return None;
+        }
+        let input = Latin1Input::new(text, self.cr.flags.unicode_or_unicode_sets());
+        let mut exec = super::classicalbacktrack::BacktrackExecutor::new(
+            input,
+            MatchAttempter::new(&self.cr, input.left_end()),
+        );
+        let pos = exec.initial_position(start)?;
+        exec.match_at(pos)
+    }
+
     /// Search UTF-16 `text` from code unit index `start`, giving up after
     /// `budget` backtracks. The budgeted counterpart of
     /// [`Regex::find_from_utf16`]; see [`Regex::find_from_budgeted`] for how
@@ -726,6 +787,25 @@ impl Regex {
         budget: u64,
     ) -> BudgetedMatch {
         let input = Ucs2Input::new(text, self.cr.flags.unicode_or_unicode_sets());
+        let exec = classicalbacktrack::BacktrackExecutor::new(
+            input,
+            MatchAttempter::new(&self.cr, input.left_end()),
+        );
+        run_budgeted(exec, start, budget)
+    }
+
+    /// Search Latin-1 `text` from byte index `start`, giving up after
+    /// `budget` backtracks. The budgeted counterpart of
+    /// [`Regex::find_from_latin1`]; see [`Regex::find_from_budgeted`] for how
+    /// the budget behaves.
+    #[cfg(feature = "utf16")]
+    pub fn find_from_latin1_budgeted(
+        &self,
+        text: &[u8],
+        start: usize,
+        budget: u64,
+    ) -> BudgetedMatch {
+        let input = Latin1Input::new(text, self.cr.flags.unicode_or_unicode_sets());
         let exec = classicalbacktrack::BacktrackExecutor::new(
             input,
             MatchAttempter::new(&self.cr, input.left_end()),

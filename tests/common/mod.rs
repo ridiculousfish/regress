@@ -29,6 +29,24 @@ pub fn to_utf16(input: &str) -> Vec<u16> {
     input.encode_utf16().collect()
 }
 
+/// Encode a string as Latin-1, or None if it has a char above U+00FF.
+#[cfg(feature = "utf16")]
+pub fn to_latin1(input: &str) -> Option<Vec<u8>> {
+    input.chars().map(|c| u8::try_from(c).ok()).collect()
+}
+
+/// The parts of a match that are compared across encodings.
+#[cfg(feature = "utf16")]
+type MatchRanges = (
+    core::ops::Range<usize>,
+    Vec<Option<core::ops::Range<usize>>>,
+);
+
+#[cfg(feature = "utf16")]
+fn match_ranges(m: &regress::Match) -> MatchRanges {
+    (m.range(), m.captures.clone())
+}
+
 /// Given a range of a string encoded as UTF16, return the corresponding
 /// range in the original string (UTF-8).
 pub fn range_from_utf16(utf16: &[u16], r: regress::Range) -> regress::Range {
@@ -140,6 +158,36 @@ impl TestCompiledRegex {
         let u16_start = input[..start].chars().map(char::len_utf16).sum();
         let u16_input = to_utf16(input);
         let mut matches: Vec<_> = self.re.find_from_ucs2(&u16_input, u16_start).collect();
+        // If the input is representable as Latin-1, check that matching it as
+        // Latin-1 gives the same result, both searching and anchored.
+        if let Some(latin1_input) = to_latin1(input) {
+            let latin1_matches: Vec<_> = self
+                .re
+                .find_from_latin1(&latin1_input, u16_start)
+                .map(|m| match_ranges(&m))
+                .collect();
+            let ucs2_matches: Vec<_> = matches.iter().map(match_ranges).collect();
+            assert_eq!(
+                ucs2_matches, latin1_matches,
+                "Latin-1 search differs from UCS-2 for {:?} from {}",
+                input, u16_start
+            );
+            for pos in 0..=u16_input.len() + 1 {
+                assert_eq!(
+                    self.re
+                        .match_at_ucs2(&u16_input, pos)
+                        .as_ref()
+                        .map(match_ranges),
+                    self.re
+                        .match_at_latin1(&latin1_input, pos)
+                        .as_ref()
+                        .map(match_ranges),
+                    "Latin-1 match_at differs from UCS-2 for {:?} at {}",
+                    input,
+                    pos
+                );
+            }
+        }
         // Convert any ranges back to UTF8.
         for matc in matches.iter_mut() {
             matc.range = range_from_utf16(&u16_input, matc.range());

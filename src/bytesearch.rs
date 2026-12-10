@@ -373,6 +373,31 @@ impl fmt::Debug for ByteBitmap {
     }
 }
 
+/// A code unit of a UCS-2 style input: `u16` for UCS-2, or `u8` for Latin-1.
+/// Each code unit is a code point by itself; there is no decoding of pairs.
+#[cfg(feature = "utf16")]
+pub trait CodeUnit: fmt::Debug + Copy + Eq + Into<u32> + 'static {
+    /// Search `rhs` for the searcher.
+    /// \return the index of the first occurrence, or None.
+    fn find_units<S: UnitSearcher + ?Sized>(search: &S, rhs: &[Self]) -> Option<usize>;
+}
+
+#[cfg(feature = "utf16")]
+impl CodeUnit for u16 {
+    #[inline(always)]
+    fn find_units<S: UnitSearcher + ?Sized>(search: &S, rhs: &[u16]) -> Option<usize> {
+        search.find_in_units(rhs)
+    }
+}
+
+#[cfg(feature = "utf16")]
+impl CodeUnit for u8 {
+    #[inline(always)]
+    fn find_units<S: UnitSearcher + ?Sized>(search: &S, rhs: &[u8]) -> Option<usize> {
+        search.find_in_latin1(rhs)
+    }
+}
+
 /// Facilities for searching UTF-16 code units.
 #[cfg(feature = "utf16")]
 pub trait UnitSearcher {
@@ -380,6 +405,19 @@ pub trait UnitSearcher {
     /// The length of the slice is unspecified and may be 0.
     /// \return the next index of ourselves in the slice, or None.
     fn find_in_units(&self, rhs: &[u16]) -> Option<usize>;
+
+    /// Search for ourselves in a slice of Latin-1 code units: each byte is
+    /// the code unit (and code point) of the same value. Units above 0xFF
+    /// cannot occur in the slice.
+    /// \return the next index of ourselves in the slice, or None.
+    fn find_in_latin1(&self, rhs: &[u8]) -> Option<usize>;
+}
+
+/// \return a unit as a Latin-1 byte, or None if it is above 0xFF.
+#[cfg(feature = "utf16")]
+#[inline(always)]
+fn latin1(unit: u16) -> Option<u8> {
+    u8::try_from(unit).ok()
 }
 
 /// Search for the first occurrence of a code unit.
@@ -388,6 +426,11 @@ impl UnitSearcher for [u16; 1] {
     #[inline(always)]
     fn find_in_units(&self, rhs: &[u16]) -> Option<usize> {
         rhs.iter().position(|&u| u == self[0])
+    }
+
+    #[inline(always)]
+    fn find_in_latin1(&self, rhs: &[u8]) -> Option<usize> {
+        memchr::memchr(latin1(self[0])?, rhs)
     }
 }
 
@@ -398,6 +441,15 @@ impl UnitSearcher for [u16; 2] {
     fn find_in_units(&self, rhs: &[u16]) -> Option<usize> {
         rhs.iter().position(|&u| u == self[0] || u == self[1])
     }
+
+    #[inline(always)]
+    fn find_in_latin1(&self, rhs: &[u8]) -> Option<usize> {
+        match (latin1(self[0]), latin1(self[1])) {
+            (Some(b0), Some(b1)) => memchr::memchr2(b0, b1, rhs),
+            (Some(b), None) | (None, Some(b)) => memchr::memchr(b, rhs),
+            (None, None) => None,
+        }
+    }
 }
 
 /// Search for the first occurrence of any of three code units.
@@ -407,6 +459,20 @@ impl UnitSearcher for [u16; 3] {
     fn find_in_units(&self, rhs: &[u16]) -> Option<usize> {
         rhs.iter()
             .position(|&u| u == self[0] || u == self[1] || u == self[2])
+    }
+
+    #[inline(always)]
+    fn find_in_latin1(&self, rhs: &[u8]) -> Option<usize> {
+        match (latin1(self[0]), latin1(self[1]), latin1(self[2])) {
+            (Some(b0), Some(b1), Some(b2)) => memchr::memchr3(b0, b1, b2, rhs),
+            (Some(b0), Some(b1), None)
+            | (Some(b0), None, Some(b1))
+            | (None, Some(b0), Some(b1)) => memchr::memchr2(b0, b1, rhs),
+            (Some(b), None, None) | (None, Some(b), None) | (None, None, Some(b)) => {
+                memchr::memchr(b, rhs)
+            }
+            (None, None, None) => None,
+        }
     }
 }
 
@@ -440,12 +506,37 @@ impl<'n> UnitSequence<'n> {
             from = idx + 1;
         }
     }
+
+    /// Like find(), but over a Latin-1 haystack. A needle with a unit above
+    /// 0xFF is never found.
+    pub fn find_latin1(&self, haystack: &[u8]) -> Option<usize> {
+        let Some((&first, rest)) = self.needle.split_first() else {
+            return Some(0);
+        };
+        let first = latin1(first)?;
+        if rest.iter().any(|&u| u > 0xFF) {
+            return None;
+        }
+        let mut from = 0;
+        loop {
+            let idx = from + memchr::memchr(first, &haystack[from..])?;
+            let tail = &haystack[idx + 1..];
+            if tail.len() >= rest.len() && rest.iter().zip(tail).all(|(&u, &b)| u == u16::from(b)) {
+                return Some(idx);
+            }
+            from = idx + 1;
+        }
+    }
 }
 
 #[cfg(feature = "utf16")]
 impl UnitSearcher for UnitSequence<'_> {
     fn find_in_units(&self, rhs: &[u16]) -> Option<usize> {
         self.find(rhs)
+    }
+
+    fn find_in_latin1(&self, rhs: &[u8]) -> Option<usize> {
+        self.find_latin1(rhs)
     }
 }
 
@@ -456,6 +547,11 @@ impl UnitSearcher for ByteBitmap {
     fn find_in_units(&self, rhs: &[u16]) -> Option<usize> {
         rhs.iter()
             .position(|&u| u <= 0xFF && self.contains(u as u8))
+    }
+
+    #[inline(always)]
+    fn find_in_latin1(&self, rhs: &[u8]) -> Option<usize> {
+        self.find_in(rhs)
     }
 }
 
