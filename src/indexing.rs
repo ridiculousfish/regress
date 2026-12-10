@@ -1284,16 +1284,23 @@ impl<'a> InputIndexer for Utf16Input<'a> {
     }
 }
 
+/// An input of code units, each of which is a code point by itself: surrogate
+/// pairs are not decoded. With `u16` units this is UCS-2; with `u8` units it
+/// is Latin-1, where each byte is the code point of the same value.
 #[cfg(feature = "utf16")]
 #[derive(Debug, Copy, Clone)]
-pub struct Ucs2Input<'a> {
-    input: &'a [u16],
+pub struct Ucs2Input<'a, Unit: bytesearch::CodeUnit = u16> {
+    input: &'a [Unit],
     unicode: bool,
 }
 
+/// A Latin-1 input: one byte per code point, U+0000 through U+00FF.
 #[cfg(feature = "utf16")]
-impl<'a> Ucs2Input<'a> {
-    pub fn new(s: &'a [u16], unicode: bool) -> Self {
+pub type Latin1Input<'a> = Ucs2Input<'a, u8>;
+
+#[cfg(feature = "utf16")]
+impl<'a, Unit: bytesearch::CodeUnit> Ucs2Input<'a, Unit> {
+    pub fn new(s: &'a [Unit], unicode: bool) -> Self {
         Self { input: s, unicode }
     }
 
@@ -1305,7 +1312,7 @@ impl<'a> Ucs2Input<'a> {
 }
 
 #[cfg(feature = "utf16")]
-impl<'a> InputIndexer for Ucs2Input<'a> {
+impl<'a, Unit: bytesearch::CodeUnit> InputIndexer for Ucs2Input<'a, Unit> {
     type Position = IndexPosition<'a>;
     type Element = u32;
     type CharProps = matchers::Utf16CharProperties;
@@ -1317,7 +1324,7 @@ impl<'a> InputIndexer for Ucs2Input<'a> {
     }
 
     #[inline(always)]
-    fn subinput(&self, range: ops::Range<Self::Position>) -> Ucs2Input<'a> {
+    fn subinput(&self, range: ops::Range<Self::Position>) -> Ucs2Input<'a, Unit> {
         self.debug_assert_valid_pos(range.start);
         self.debug_assert_valid_pos(range.end);
         debug_assert!(range.end >= range.start);
@@ -1424,7 +1431,7 @@ impl<'a> InputIndexer for Ucs2Input<'a> {
         search: &Search,
     ) -> Option<Self::Position> {
         let rem = &self.input[self.pos_to_offset(pos)..];
-        let idx = search.find_in_units(rem)?;
+        let idx = Unit::find_units(search, rem)?;
         Some(pos + idx)
     }
 

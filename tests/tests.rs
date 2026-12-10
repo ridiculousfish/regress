@@ -2555,6 +2555,148 @@ mod utf16_tests {
         assert_eq!(re_lb.match_at_utf16(&text_lb, 1).unwrap().range(), 1..2);
         assert_eq!(re_lb.match_at_ucs2(&text_lb, 1).unwrap().range(), 1..2);
     }
+
+    /// Search `text` as Latin-1 and as UCS-2, from every start, and check
+    /// that both find the same matches and anchored matches.
+    fn assert_latin1_same_as_ucs2(re: &regress::Regex, text: &[u8], what: &str) {
+        let wide: Vec<u16> = text.iter().map(|&b| b.into()).collect();
+        let ranges = |m: &regress::Match| (m.range(), m.captures.clone());
+        for start in 0..=text.len() + 1 {
+            let l1: Vec<_> = re
+                .find_from_latin1(text, start)
+                .map(|m| ranges(&m))
+                .collect();
+            let u2: Vec<_> = re
+                .find_from_ucs2(&wide, start)
+                .map(|m| ranges(&m))
+                .collect();
+            assert_eq!(l1, u2, "{what} over {text:x?} from {start}");
+            assert_eq!(
+                re.match_at_latin1(text, start).as_ref().map(ranges),
+                re.match_at_ucs2(&wide, start).as_ref().map(ranges),
+                "{what} over {text:x?} at {start}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_latin1_matches_ucs2() {
+        // Patterns chosen to exercise each kind of unit start predicate,
+        // including units above 0xFF that can never occur in Latin-1, and case
+        // folds that leave Latin-1 (ÿ/Ÿ, µ/Μ, K/Kelvin sign, s/long s).
+        let patterns = [
+            "a",
+            "\u{E9}",
+            "\u{100}",
+            "[a\u{100}]",
+            "[\u{100}\u{101}]",
+            "[ab\u{100}]",
+            "[a\u{100}\u{101}]",
+            "[\u{100}-\u{102}]",
+            "ab",
+            "a\u{E9}",
+            "a\u{100}",
+            "\u{100}a",
+            "[\u{E0}-\u{FF}]+",
+            "[^a]",
+            "\\w+",
+            "\\W",
+            "\\s",
+            "\\b",
+            "\\B",
+            "^a",
+            "a$",
+            ".",
+            "(a)|(\u{E9})",
+            "(?<=\u{E9})a",
+            "(?<!a)\u{E9}",
+            "(a+)\\1",
+            "\u{178}",
+            "\u{FF}",
+            "\u{39C}",
+            "\u{B5}",
+            "\u{212A}",
+            "k",
+            "\u{17F}",
+            "s",
+            "\u{C5}",
+            "\u{212B}",
+            "\u{E5}",
+            "x*",
+            "",
+        ];
+        let flag_sets = ["", "i", "u", "iu", "m", "v", "iv"];
+        let texts: [&[u8]; 8] = [
+            b"",
+            b"a",
+            b"abc",
+            b"caf\xE9 \xE9a",
+            b"\xFF\xB5\xC5\xE5kKsS",
+            b"aa\xE9\xE9 a\nb",
+            b"\x00\x7F\x80\xA0\xFE\xFF",
+            b"x\xE9ax\xE9\xE9aaa",
+        ];
+        for pattern in patterns {
+            for flags in flag_sets {
+                let Ok(re) = regress::Regex::with_flags(pattern, flags) else {
+                    continue;
+                };
+                for text in texts {
+                    assert_latin1_same_as_ucs2(&re, text, &format!("/{pattern}/{flags}"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_latin1_basics() {
+        let text = b"caf\xE9 CAF\xC9"; // "café CAFÉ"
+        let re = regress::Regex::with_flags("caf\u{E9}", "i").unwrap();
+        let found: Vec<_> = re.find_from_latin1(text, 0).map(|m| m.range()).collect();
+        assert_eq!(found, vec![0..4, 5..9]);
+        assert_eq!(re.match_at_latin1(text, 5).unwrap().range(), 5..9);
+        assert!(re.match_at_latin1(text, 1).is_none());
+        assert!(re.match_at_latin1(text, 10).is_none());
+        assert!(re.match_at_latin1(text, usize::MAX).is_none());
+        assert!(re.find_from_latin1(text, 10).next().is_none());
+
+        // ÿ (U+FF) uppercases to Ÿ (U+178), outside Latin-1.
+        let re = regress::Regex::with_flags("\u{178}", "i").unwrap();
+        assert_eq!(
+            re.find_from_latin1(b"a\xFF", 0).next().unwrap().range(),
+            1..2
+        );
+
+        // A needle with a unit above 0xFF never matches.
+        let re = regress::Regex::new("a\u{100}").unwrap();
+        assert!(re.find_from_latin1(b"a\x00a\x01", 0).next().is_none());
+
+        // Captures are byte indexes.
+        let re = regress::Regex::new(r"(\xE9+)(x)?").unwrap();
+        let m = re.find_from_latin1(b"ab\xE9\xE9c", 0).next().unwrap();
+        assert_eq!(m.range(), 2..4);
+        assert_eq!(m.group(1), Some(2..4));
+        assert_eq!(m.group(2), None);
+    }
+
+    #[test]
+    fn test_latin1_budget() {
+        let re = regress::Regex::new(r"^(a+)+$").unwrap();
+        let hay = [b"a".repeat(40), b"!".to_vec()].concat();
+        assert!(matches!(
+            re.find_from_latin1_budgeted(&hay, 0, 100_000),
+            regress::BudgetedMatch::BudgetExhausted
+        ));
+        let re = regress::Regex::new(r"\xE9").unwrap();
+        match re.find_from_latin1_budgeted(b"ab\xE9", 0, 100) {
+            regress::BudgetedMatch::Match(m) => assert_eq!(m.range(), 2..3),
+            other => panic!("unexpected {other:?}"),
+        }
+        assert!(matches!(
+            re.find_from_latin1_budgeted(b"abc", 0, 100),
+            regress::BudgetedMatch::NoMatch
+        ));
+    }
 }
 
 #[test]
