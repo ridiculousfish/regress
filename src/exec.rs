@@ -24,6 +24,10 @@ impl<F: FnMut() -> bool> Checkpoint for F {
 /// The code units walked or compared that count as one step.
 pub const UNITS_PER_STEP: usize = 16;
 
+/// The characters a checked search walks or compares between two charges,
+/// so that it is asked within a long one-character loop or backreference.
+pub const WALK_CHUNK: usize = 1 << 12;
+
 /// Counts the work a backtracking search does, so that a caller can stop it.
 /// Work is counted in code units: each instruction run, including the one a
 /// backtrack resumes at, is a step, which counts as [`UNITS_PER_STEP`], and a

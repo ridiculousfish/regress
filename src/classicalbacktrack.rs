@@ -5,7 +5,7 @@ use crate::bytesearch;
 use crate::cursor;
 use crate::cursor::{Backward, Direction, Forward};
 use crate::exec;
-use crate::exec::{StepCounter, UNITS_PER_STEP, Unchecked};
+use crate::exec::{StepCounter, UNITS_PER_STEP, Unchecked, WALK_CHUNK};
 use crate::indexing::{AsciiInput, InputIndexer, Utf8Input};
 use crate::insn::StartPredicate;
 #[cfg(feature = "utf16")]
@@ -539,12 +539,22 @@ impl<'a, Input: InputIndexer, S: StepCounter> MatchAttempter<'a, Input, S> {
         // to the end of the minimum iterations, is a retry. An entry counts how
         // far back its stopping points go in code units, which costs one
         // subtraction here; counting iterations would slow the walk. The walk
-        // goes in chunks so that each entry's count fits.
+        // goes in chunks so that each entry's count fits, and so that a checked
+        // search is charged, and asked, as it goes.
+        let chunk_iters = if S::COUNTS {
+            LOOP1CHAR_CHUNK_ITERS.min(WALK_CHUNK)
+        } else {
+            LOOP1CHAR_CHUNK_ITERS
+        };
         let mut left = max - min;
-        let mut n = left.min(LOOP1CHAR_CHUNK_ITERS);
-        let (mut start, mut end) =
-            Self::with_scm_loop_impl(self.re, input, pos, min, min + n, dir, ip)?;
-        self.charge_units(distance::<Dir, _>(pos, end));
+        let mut n = left.min(chunk_iters);
+        let (mut start, mut end) = if S::COUNTS {
+            let start = self.walk_loop1char_min(input, dir, pos, min, ip)?;
+            let (_, end) = Self::with_scm_loop_impl(self.re, input, start, 0, n, dir, ip)?;
+            (start, end)
+        } else {
+            Self::with_scm_loop_impl(self.re, input, pos, min, min + n, dir, ip)?
+        };
         loop {
             let span = distance::<Dir, _>(start, end);
             debug_assert!(span <= 4 * LOOP1CHAR_CHUNK_ITERS, "Chunk too long");
@@ -555,6 +565,10 @@ impl<'a, Input: InputIndexer, S: StepCounter> MatchAttempter<'a, Input, S> {
                     pos: end,
                 });
             }
+            if self.steps.charge(span) {
+                // Told to stop; the next instruction gives up.
+                return Some(end);
+            }
             left -= n;
             // Fewer than n code units means fewer than n iterations: the body
             // stopped matching.
@@ -562,11 +576,46 @@ impl<'a, Input: InputIndexer, S: StepCounter> MatchAttempter<'a, Input, S> {
                 return Some(end);
             }
             core::hint::cold_path();
-            n = left.min(LOOP1CHAR_CHUNK_ITERS);
+            n = left.min(chunk_iters);
             start = end;
             (_, end) = Self::with_scm_loop_impl(self.re, input, start, 0, n, dir, ip)?;
-            self.charge_units(distance::<Dir, _>(start, end));
         }
+    }
+
+    // Walk the minimum \p min iterations of the 1-char loop at \p ip from
+    // \p pos. A checked search walks them a chunk at a time and charges each
+    // chunk, so that it is asked within a long walk.
+    // \return the position after them, or None if fewer match or the search
+    // was told to stop.
+    #[inline(always)]
+    fn walk_loop1char_min<Dir: Direction>(
+        &mut self,
+        input: &Input,
+        dir: Dir,
+        mut pos: Input::Position,
+        min: usize,
+        ip: IP,
+    ) -> Option<Input::Position> {
+        if !S::COUNTS {
+            return Self::with_scm_loop_impl(self.re, input, pos, min, min, dir, ip)
+                .map(|(min_pos, _)| min_pos);
+        }
+        let mut left = min;
+        while left > 0 {
+            let n = left.min(WALK_CHUNK);
+            let Some((end, _)) = Self::with_scm_loop_impl(self.re, input, pos, n, n, dir, ip)
+            else {
+                // Charge the failed chunk as if it all matched.
+                self.charge_units(n);
+                return None;
+            };
+            if self.steps.charge(distance::<Dir, _>(pos, end)) {
+                return None;
+            }
+            pos = end;
+            left -= n;
+        }
+        Some(pos)
     }
 
     // Run the non-greedy 1-char loop at \p ip from \p pos. It takes only the
@@ -584,8 +633,7 @@ impl<'a, Input: InputIndexer, S: StepCounter> MatchAttempter<'a, Input, S> {
         max: usize,
         ip: IP,
     ) -> Option<Input::Position> {
-        let (min_pos, _) = Self::with_scm_loop_impl(self.re, input, pos, min, min, dir, ip)?;
-        self.charge_units(distance::<Dir, _>(pos, min_pos));
+        let min_pos = self.walk_loop1char_min(input, dir, pos, min, ip)?;
         if min < max {
             // Count the iterations the quantifier still allows, or 0 if it is
             // unbounded. The optimizer keeps bounded counts within a u32.
@@ -620,6 +668,7 @@ impl<'a, Input: InputIndexer, S: StepCounter> MatchAttempter<'a, Input, S> {
         // TODO: consider retaining storage here?
         // Temporarily defeat backtracking.
         let saved_groups = self.s.groups.iat(range.clone()).to_vec();
+        self.charge_units(saved_groups.len());
 
         // Start with an "empty" backtrack stack.
         // TODO: consider using a stack-allocated array.
@@ -918,6 +967,7 @@ impl<'a, Input: InputIndexer, S: StepCounter> MatchAttempter<'a, Input, S> {
                     }
                     &Insn::ByteSeqN((start, end)) => {
                         let v = re.byte_literal_buffer.iat(start as usize..end as usize);
+                        self.charge_units(v.len());
                         next_or_bt!(input.match_byte_slice(dir, &mut pos, v))
                     }
 
@@ -1048,10 +1098,19 @@ impl<'a, Input: InputIndexer, S: StepCounter> MatchAttempter<'a, Input, S> {
                         // Note we may be in the capture group we are examining, e.g. /(abc\1)/.
                         let matched;
                         if let Some(orig_range) = cg.as_range() {
-                            self.charge_units(orig_range.end - orig_range.start);
-                            if icase {
+                            if icase && S::COUNTS {
+                                matched = matchers::backref_icase_checked(
+                                    input,
+                                    dir,
+                                    orig_range,
+                                    &mut pos,
+                                    &mut self.steps,
+                                );
+                            } else if icase {
                                 matched = matchers::backref_icase(input, dir, orig_range, &mut pos);
                             } else {
+                                // One comparison of the whole range.
+                                self.charge_units(orig_range.end - orig_range.start);
                                 matched = matchers::backref(input, dir, orig_range, &mut pos);
                             }
                         } else {

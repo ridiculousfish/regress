@@ -311,3 +311,84 @@ fn utf16_start_handling_matches_the_iterator() {
         BudgetedMatch::NoMatch
     ));
 }
+
+/// A one-character loop is asked within its walk, not only after it: a long
+/// walk asks once per interval, and stops partway once told to.
+#[test]
+fn a_long_walk_is_asked_as_it_goes() {
+    const N: usize = 1 << 20;
+    const EVERY: usize = 1 << 8;
+    let hay = "a".repeat(N);
+    for pattern in [format!("^(?=a{{{N}}}$)b"), "^(?=a*$)b".to_string()] {
+        let re = Regex::new(&pattern).unwrap();
+        let mut c = Countdown::new(usize::MAX);
+        assert!(matches!(
+            re.find_from_checked(&hay, 0, EVERY, &mut c),
+            BudgetedMatch::NoMatch
+        ));
+        assert!(
+            c.asked >= N / 16 / EVERY,
+            "{pattern}: asked {} times, expected at least {}",
+            c.asked,
+            N / 16 / EVERY
+        );
+        let mut c = Countdown::new(10);
+        assert!(matches!(
+            re.find_from_checked(&hay, 0, EVERY, &mut c),
+            BudgetedMatch::BudgetExhausted
+        ));
+        assert_eq!(c.asked, 11, "{pattern}");
+    }
+}
+
+/// The UTF-16 and UCS-2 searches are asked within a walk too.
+#[cfg(feature = "utf16")]
+#[test]
+fn a_long_utf16_walk_is_asked_as_it_goes() {
+    const N: usize = 1 << 20;
+    const EVERY: usize = 1 << 8;
+    let hay = units(&"a".repeat(N));
+    let re = Regex::new(&format!("^(?=a{{{N}}}$)b")).unwrap();
+    let mut c = Countdown::new(10);
+    assert!(matches!(
+        re.find_from_utf16_checked(&hay, 0, EVERY, &mut c),
+        BudgetedMatch::BudgetExhausted
+    ));
+    assert_eq!(c.asked, 11);
+    let mut c = Countdown::new(10);
+    assert!(matches!(
+        re.find_from_ucs2_checked(&hay, 0, EVERY, &mut c),
+        BudgetedMatch::BudgetExhausted
+    ));
+    assert_eq!(c.asked, 11);
+}
+
+/// A case-insensitive backreference, which compares a character at a time,
+/// is asked within its comparison as well.
+#[test]
+fn a_long_case_insensitive_backreference_is_asked_as_it_goes() {
+    const N: usize = 1 << 18;
+    const EVERY: usize = 1 << 8;
+    let re = Regex::with_flags(r"^(a*)x\1$", "i").unwrap();
+    let hay = "a".repeat(N) + "x" + &"A".repeat(N);
+    let mut c = Countdown::new(usize::MAX);
+    match re.find_from_checked(&hay, 0, EVERY, &mut c) {
+        BudgetedMatch::Match(m) => assert_eq!(m.range(), 0..hay.len()),
+        other => panic!("expected a match, got {other:?}"),
+    }
+    // The loop walks N characters and the backreference compares N more.
+    assert!(
+        c.asked >= 2 * N / 16 / EVERY - 1,
+        "asked {} times, expected at least {}",
+        c.asked,
+        2 * N / 16 / EVERY - 1
+    );
+    // Allowed to go on a little past the walk, it stops in the comparison.
+    let allowed = N / 16 / EVERY + 10;
+    let mut c = Countdown::new(allowed);
+    assert!(matches!(
+        re.find_from_checked(&hay, 0, EVERY, &mut c),
+        BudgetedMatch::BudgetExhausted
+    ));
+    assert_eq!(c.asked, allowed + 1);
+}
