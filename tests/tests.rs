@@ -6,6 +6,30 @@ pub mod common;
 use common::*;
 use regress::Regex;
 
+#[test]
+fn test_is_match_agrees_with_find() {
+    for pattern in [
+        r"",
+        r"^a",
+        r"$",
+        r"abc",
+        r"(?<=a)b",
+        r"(?<word>\w+) \k<word>",
+        r"(?=(a|b))\1",
+        r"(a)?b\1",
+        r"é+",
+    ] {
+        let re = Regex::new(pattern).unwrap();
+        for text in ["", "ab", "aba", "xabc", "abc abc", "a b", "🦀é", "🦀"] {
+            assert_eq!(
+                re.is_match(text),
+                re.find(text).is_some(),
+                "{pattern:?} on {text:?}"
+            );
+        }
+    }
+}
+
 fn test_zero_length_matches_tc(tc: TestConfig) {
     tc.compile(".*?").match_all("a").test_eq(vec!["", ""]);
     tc.compile(".*?")
