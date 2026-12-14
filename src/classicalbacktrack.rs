@@ -56,10 +56,6 @@ fn distance<Dir: Direction, P: PositionType>(from: P, to: P) -> usize {
 // Note we work hard to ensure this stays 16 bytes with pointer positions.
 #[derive(Clone, Debug)]
 enum BacktrackInsn<Input: InputIndexer> {
-    /// Nothing more to backtrack.
-    /// This "backstops" our stack.
-    Exhausted,
-
     /// Restore the IP and position.
     /// IPs here are u32, matching JumpTarget, to keep this enum small.
     SetPosition { ip: u32, pos: Input::Position },
@@ -151,7 +147,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         Self {
             re,
             loop1char_ips: &re.loop1char_ips,
-            bts: vec![BacktrackInsn::Exhausted],
+            bts: Vec::new(),
             s: State {
                 loops: vec![LoopData::new(entry); re.loops as usize].into_boxed_slice(),
                 groups: vec![GroupData::new(); re.groups as usize].into_boxed_slice(),
@@ -209,17 +205,6 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         }
         self.budget -= 1;
         true
-    }
-
-    #[inline(always)]
-    fn pop_backtrack(&mut self) {
-        // Note we never pop the last instruction so this will never be empty.
-        debug_assert!(!self.bts.is_empty());
-        if cfg!(feature = "prohibit-unsafe") {
-            self.bts.pop();
-        } else {
-            unsafe { self.bts.set_len(self.bts.len() - 1) }
-        }
     }
 
     /// Start an iteration of a loop at `pos`, first pushing what undoes it.
@@ -599,16 +584,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         // Temporarily defeat backtracking.
         let saved_groups = self.s.groups.iat(range.clone()).to_vec();
 
-        // Start with an "empty" backtrack stack.
-        // TODO: consider using a stack-allocated array.
-        let mut saved_bts = vec![BacktrackInsn::Exhausted];
-        core::mem::swap(&mut self.bts, &mut saved_bts);
-
-        // Enter into the lookaround's instruction stream.
         let matched = self.try_at_pos(*input, ip, pos, Dir::new()).is_some();
-
-        // Put back our bts.
-        core::mem::swap(&mut self.bts, &mut saved_bts);
 
         // If the budget ran out, the lookaround's result is unknown. Fail it
         // regardless of negation; the caller's backtrack then finds the budget
@@ -657,25 +633,17 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         ip: &mut IP,
         pos: &mut Input::Position,
         dir: Dir,
+        base: usize,
     ) -> bool {
-        loop {
-            // We always have a single Exhausted instruction backstopping our stack,
-            // so we do not need to check for empty bts.
-            debug_assert!(!self.bts.is_empty(), "Backtrack stack should not be empty");
-            let bt = match self.bts.last_mut() {
-                Some(bt) => bt,
-                None => rs_unreachable!("BT stack should never be empty"),
-            };
+        while let Some(bt) = self.bts[base..].last_mut() {
             match bt {
-                BacktrackInsn::Exhausted => return false,
-
                 BacktrackInsn::SetPosition {
                     ip: saved_ip,
                     pos: saved_pos,
                 } => {
                     *ip = *saved_ip as IP;
                     *pos = *saved_pos;
-                    self.pop_backtrack();
+                    self.bts.pop();
                     return true;
                 }
                 &mut BacktrackInsn::PrevLoopIteration { id, entry } => {
@@ -683,17 +651,17 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                     debug_assert!(loop_data.iters >= 1, "No iteration to undo");
                     loop_data.iters -= 1;
                     loop_data.entry = entry;
-                    self.pop_backtrack();
+                    self.bts.pop();
                 }
                 &mut BacktrackInsn::SetLoopData { id, iters, entry } => {
                     let loop_data = self.s.loops.mat(id as usize);
                     loop_data.iters = iters as usize;
                     loop_data.entry = entry;
-                    self.pop_backtrack();
+                    self.bts.pop();
                 }
                 &mut BacktrackInsn::SetLoopIters { id, iters } => {
                     self.s.loops.mat(id as usize).iters = iters;
-                    self.pop_backtrack();
+                    self.bts.pop();
                 }
                 &mut BacktrackInsn::SetCaptureGroup {
                     id,
@@ -706,7 +674,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                     } else {
                         cg.end = saved_pos;
                     }
-                    self.pop_backtrack();
+                    self.bts.pop();
                 }
 
                 &mut BacktrackInsn::EnterNonGreedyLoop {
@@ -714,7 +682,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                     entering,
                     entry,
                 } => {
-                    self.pop_backtrack();
+                    self.bts.pop();
                     let loop_ip = loop_ip as IP;
                     *ip = loop_ip + 1;
                     *pos = entry;
@@ -761,7 +729,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                     *ip = loop_ip + 2;
                     if *remaining == 0 {
                         // That was the last retry.
-                        self.pop_backtrack();
+                        self.bts.pop();
                     } else {
                         *stop = earlier;
                     }
@@ -781,14 +749,14 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                     let Some((later, _)) =
                         Self::with_scm_loop_inline(self.re, input, *stop, 1, 1, dir, loop_ip)
                     else {
-                        self.pop_backtrack();
+                        self.bts.pop();
                         continue;
                     };
                     *pos = later;
                     *ip = loop_ip + 2;
                     if *remaining == 1 {
                         // That was the last iteration the quantifier allows.
-                        self.pop_backtrack();
+                        self.bts.pop();
                     } else {
                         // An unbounded loop's 0 stays 0.
                         *remaining = remaining.saturating_sub(1);
@@ -798,6 +766,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                 }
             }
         }
+        false
     }
 
     /// Attempt to match at a given IP and position.
@@ -808,10 +777,9 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         mut pos: Input::Position,
         dir: Dir,
     ) -> Option<Input::Position> {
-        debug_assert!(
-            self.bts.len() == 1,
-            "Should be only initial exhausted backtrack insn"
-        );
+        // A lookaround runs recursively on the same stack. It can only backtrack
+        // over its own entries, and must discard them on every exit.
+        let base = self.bts.len();
         // TODO: we are inconsistent about passing Input by reference or value.
         let input = &inp;
         let re = self.re;
@@ -1133,8 +1101,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                     }
 
                     Insn::Goal => {
-                        // Keep all but the initial give-up bts.
-                        self.bts.truncate(1);
+                        self.bts.truncate(base);
                         return Some(pos);
                     }
 
@@ -1148,17 +1115,16 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
             // A break 'backtrack will jump here.
             //
             // The one place a backtrack is taken, so the one place to charge
-            // the budget. Running out unwinds to the sentinel and reports no
+            // the budget. Running out unwinds this attempt and reports no
             // match, with `budget_exhausted` set.
             if !self.charge_backtrack() {
-                self.bts.truncate(1);
+                self.bts.truncate(base);
                 return None;
             }
-            if self.try_backtrack(input, &mut ip, &mut pos, dir) {
+            if self.try_backtrack(input, &mut ip, &mut pos, dir, base) {
                 continue 'nextinsn;
             } else {
-                // We have exhausted the backtracking stack.
-                debug_assert!(self.bts.len() == 1, "Should have exhausted backtrack stack");
+                debug_assert_eq!(self.bts.len(), base);
                 return None;
             }
         }
