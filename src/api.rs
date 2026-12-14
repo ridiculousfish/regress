@@ -453,6 +453,22 @@ impl Regex {
         Ok(Regex { cr })
     }
 
+    /// Returns whether the regex matches anywhere in `text`.
+    ///
+    /// Equivalent to `self.find(text).is_some()`, but avoids building a [`Match`]
+    /// and copying its capture ranges and group names.
+    ///
+    /// ```
+    /// use regress::Regex;
+    /// let re = Regex::new(r"\.(js|ts)$").unwrap();
+    /// assert!(re.is_match("index.ts"));
+    /// assert!(!re.is_match("index.css"));
+    /// ```
+    pub fn is_match(&self, text: &str) -> bool {
+        use crate::exec::Executor;
+        <backends::DefaultExecutor as Executor>::new(&self.cr, text).contains_match()
+    }
+
     /// Searches `text` to find the first match.
     pub fn find(&self, text: &str) -> Option<Match> {
         self.find_iter(text).next()
