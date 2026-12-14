@@ -1211,37 +1211,57 @@ impl<Input: InputIndexer> BacktrackExecutor<'_, Input> {
         }
     }
 
-    /// \return the next match for an anchored regex that only matches at the start.
-    /// This avoids any string searching and only tries matching at the given position.
-    fn next_match_anchored(
-        &mut self,
-        pos: Input::Position,
-        next_start: &mut Option<Input::Position>,
-    ) -> Option<Match> {
-        let inp = self.input;
-        // For anchored regexes, only try matching at the current position
-        if let Some(end) = self.matcher.try_at_pos(inp, 0, pos, Forward::new()) {
-            // If we matched the empty string, we have to increment.
-            if end != pos {
-                *next_start = Some(end)
-            } else {
-                *next_start = inp.next_right_pos(end);
+    // Consume the executor since we leave any captures in the matcher.
+    pub(crate) fn contains_match(mut self) -> bool {
+        self.find_span(self.input.left_end()).is_some()
+    }
+
+    fn find_span(&mut self, pos: Input::Position) -> Option<Range<Input::Position>> {
+        // UTF-16 and UCS-2 input cannot be searched for bytes, so it is searched
+        // for the predicate's code units instead.
+        #[cfg(feature = "utf16")]
+        if !Input::CODE_UNITS_ARE_BYTES
+            && !matches!(self.matcher.re.start_pred, StartPredicate::StartAnchored)
+        {
+            return match &self.matcher.re.unit_start_pred {
+                UnitStartPredicate::Arbitrary => {
+                    self.find_with_prefix_search(pos, &bytesearch::EmptyString {})
+                }
+                UnitStartPredicate::UnitSet1(units) => self.find_with_unit_search(pos, units),
+                UnitStartPredicate::UnitSet2(units) => self.find_with_unit_search(pos, units),
+                UnitStartPredicate::UnitSet3(units) => self.find_with_unit_search(pos, units),
+                UnitStartPredicate::UnitSeq(units) => {
+                    self.find_with_unit_search(pos, &bytesearch::UnitSequence::new(units))
+                }
+                UnitStartPredicate::Latin1Bracket(bitmap) => {
+                    self.find_with_unit_search(pos, bitmap)
+                }
+            };
+        }
+
+        match &self.matcher.re.start_pred {
+            StartPredicate::Arbitrary => {
+                self.find_with_prefix_search(pos, &bytesearch::EmptyString {})
             }
-            Some(self.successful_match(pos, end))
-        } else {
-            // Anchored regex failed to match at this position, no more matches
-            None
+            StartPredicate::StartAnchored => self
+                .matcher
+                .try_at_pos(self.input, 0, pos, Forward::new())
+                .map(|end| pos..end),
+            StartPredicate::ByteSet1(bytes) => self.find_with_prefix_search(pos, bytes),
+            StartPredicate::ByteSet2(bytes) => self.find_with_prefix_search(pos, bytes),
+            StartPredicate::ByteSet3(bytes) => self.find_with_prefix_search(pos, bytes),
+            StartPredicate::ByteSeq(bytes) => self.find_with_prefix_search(pos, bytes.as_ref()),
+            StartPredicate::ByteBracket(bitmap) => self.find_with_prefix_search(pos, bitmap),
         }
     }
 
     /// \return the next match, searching the remaining bytes using the given
     /// prefix searcher to quickly find the first potential match location.
-    fn next_match_with_prefix_search<PrefixSearch: bytesearch::ByteSearcher>(
+    fn find_with_prefix_search<PrefixSearch: bytesearch::ByteSearcher>(
         &mut self,
         mut pos: Input::Position,
-        next_start: &mut Option<Input::Position>,
         prefix_search: &PrefixSearch,
-    ) -> Option<Match> {
+    ) -> Option<Range<Input::Position>> {
         let inp = self.input;
         loop {
             // Find the next start location, or None if none.
@@ -1251,13 +1271,7 @@ impl<Input: InputIndexer> BacktrackExecutor<'_, Input> {
                 pos = inp.find_bytes(pos, prefix_search)?;
             }
             if let Some(end) = self.matcher.try_at_pos(inp, 0, pos, Forward::new()) {
-                // If we matched the empty string, we have to increment.
-                if end != pos {
-                    *next_start = Some(end)
-                } else {
-                    *next_start = inp.next_right_pos(end);
-                }
-                return Some(self.successful_match(pos, end));
+                return Some(pos..end);
             }
             // Abort the match if the budget was exhausted, as we don't know if
             // this position may have matched.
@@ -1272,24 +1286,17 @@ impl<Input: InputIndexer> BacktrackExecutor<'_, Input> {
     /// \return the next match, searching the remaining code units using the
     /// given searcher to quickly find the first potential match location.
     #[cfg(feature = "utf16")]
-    fn next_match_with_unit_search<UnitSearch: bytesearch::UnitSearcher>(
+    fn find_with_unit_search<UnitSearch: bytesearch::UnitSearcher>(
         &mut self,
         mut pos: Input::Position,
-        next_start: &mut Option<Input::Position>,
         unit_search: &UnitSearch,
-    ) -> Option<Match> {
+    ) -> Option<Range<Input::Position>> {
         let inp = self.input;
         loop {
             // Find the next start location, or None if none.
             pos = inp.find_units(pos, unit_search)?;
             if let Some(end) = self.matcher.try_at_pos(inp, 0, pos, Forward::new()) {
-                // If we matched the empty string, we have to increment.
-                if end != pos {
-                    *next_start = Some(end)
-                } else {
-                    *next_start = inp.next_right_pos(end);
-                }
-                return Some(self.successful_match(pos, end));
+                return Some(pos..end);
             }
             // Abort the match if the budget was exhausted, as we don't know if
             // this position may have matched.
@@ -1326,57 +1333,14 @@ impl<Input: InputIndexer> exec::MatchProducer for BacktrackExecutor<'_, Input> {
         pos: Input::Position,
         next_start: &mut Option<Input::Position>,
     ) -> Option<Match> {
-        // UTF-16 and UCS-2 input cannot be searched for bytes, so it is searched
-        // for the predicate's code units instead.
-        #[cfg(feature = "utf16")]
-        if !Input::CODE_UNITS_ARE_BYTES
-            && !matches!(self.matcher.re.start_pred, StartPredicate::StartAnchored)
-        {
-            return match &self.matcher.re.unit_start_pred {
-                UnitStartPredicate::Arbitrary => {
-                    self.next_match_with_prefix_search(pos, next_start, &bytesearch::EmptyString {})
-                }
-                UnitStartPredicate::UnitSet1(units) => {
-                    self.next_match_with_unit_search(pos, next_start, units)
-                }
-                UnitStartPredicate::UnitSet2(units) => {
-                    self.next_match_with_unit_search(pos, next_start, units)
-                }
-                UnitStartPredicate::UnitSet3(units) => {
-                    self.next_match_with_unit_search(pos, next_start, units)
-                }
-                UnitStartPredicate::UnitSeq(units) => self.next_match_with_unit_search(
-                    pos,
-                    next_start,
-                    &bytesearch::UnitSequence::new(units),
-                ),
-                UnitStartPredicate::Latin1Bracket(bitmap) => {
-                    self.next_match_with_unit_search(pos, next_start, bitmap)
-                }
-            };
-        }
-
-        match &self.matcher.re.start_pred {
-            StartPredicate::Arbitrary => {
-                self.next_match_with_prefix_search(pos, next_start, &bytesearch::EmptyString {})
-            }
-            StartPredicate::StartAnchored => self.next_match_anchored(pos, next_start),
-            StartPredicate::ByteSet1(bytes) => {
-                self.next_match_with_prefix_search(pos, next_start, bytes)
-            }
-            StartPredicate::ByteSet2(bytes) => {
-                self.next_match_with_prefix_search(pos, next_start, bytes)
-            }
-            StartPredicate::ByteSet3(bytes) => {
-                self.next_match_with_prefix_search(pos, next_start, bytes)
-            }
-            StartPredicate::ByteSeq(bytes) => {
-                self.next_match_with_prefix_search(pos, next_start, bytes.as_ref())
-            }
-            StartPredicate::ByteBracket(bitmap) => {
-                self.next_match_with_prefix_search(pos, next_start, bitmap)
-            }
-        }
+        let span = self.find_span(pos)?;
+        // Advance past an empty match so the iterator makes progress.
+        *next_start = if span.start == span.end {
+            self.input.next_right_pos(span.end)
+        } else {
+            Some(span.end)
+        };
+        Some(self.successful_match(span.start, span.end))
     }
 
     fn match_at(&mut self, pos: Self::Position) -> Option<Match> {
