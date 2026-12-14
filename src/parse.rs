@@ -2011,47 +2011,22 @@ where
         // Map from group name to all alternative paths where it appears
         let mut named_group_locations: HashMap<String, Vec<AlternativePath>> = HashMap::new();
 
-        loop {
-            match self.next().map(to_char_sat) {
-                Some('\\') => {
-                    self.next();
-                    continue;
-                }
-                Some('[') if self.flags.unicode_sets => {
-                    // In unicode_sets (`v`) mode character classes can nest,
-                    // e.g. `[[a][b]]`, so track bracket depth and stop only at
-                    // the matching `]`.
-                    let mut depth = 1usize;
-                    loop {
-                        match self.next().map(to_char_sat) {
-                            Some('\\') => {
-                                self.next();
-                                continue;
-                            }
-                            Some('[') => depth += 1,
-                            Some(']') => {
-                                depth -= 1;
-                                if depth == 0 {
-                                    break;
-                                }
-                            }
-                            Some(_) => continue,
-                            None => break,
-                        }
-                    }
-                }
-                Some('[') => loop {
-                    match self.next().map(to_char_sat) {
-                        Some('\\') => {
-                            self.next();
-                            continue;
-                        }
-                        Some(']') => break,
-                        Some(_) => continue,
-                        None => break,
-                    }
-                },
-                Some('(') => {
+        // Whether the next character is escaped, and how many classes we're inside.
+        // Classes only nest in unicode_sets (`v`) mode, e.g. `[[a][b]]`.
+        let mut escaped = false;
+        let mut class_depth: usize = 0;
+
+        while let Some(c) = self.next() {
+            if escaped {
+                escaped = false;
+                continue;
+            }
+            match to_char_sat(c) {
+                '\\' => escaped = true,
+                '[' if class_depth == 0 || self.flags.unicode_sets => class_depth += 1,
+                ']' if class_depth > 0 => class_depth -= 1,
+                _ if class_depth > 0 => {}
+                '(' => {
                     // Determine whether we're a capturing group, and optionally the name.
                     let is_capturing;
                     let group_name;
@@ -2096,19 +2071,18 @@ where
                     paren_depth += 1;
                     alt_indices.insert(paren_depth, 0);
                 }
-                Some(')') => {
+                ')' => {
                     // Exiting a group
                     if paren_depth > 0 {
                         alt_indices.remove(&paren_depth);
                         paren_depth -= 1;
                     }
                 }
-                Some('|') => {
+                '|' => {
                     // Moving to next alternative at current depth
                     *alt_indices.entry(paren_depth).or_insert(0) += 1;
                 }
-                Some(_) => continue,
-                None => break,
+                _ => {}
             }
         }
 
