@@ -2,7 +2,7 @@
 
 use crate::{
     api, charclasses,
-    codepointset::{CodePoint, CodePointSet, Interval, interval_contains},
+    codepointset::{CODE_POINT_MAX, CodePoint, CodePointSet, Interval, interval_contains},
     insn::MAX_CHAR_SET_LENGTH,
     ir,
     types::{
@@ -100,7 +100,8 @@ impl ClassSet {
             if icase {
                 let mut cps = CodePointSet::new();
                 cps.add_one(alternative[0]);
-                self.codepoints.add_set(unicode::add_icase_code_points(cps));
+                self.codepoints
+                    .add_set(unicode::add_icase_code_points(cps, true));
             } else {
                 self.codepoints.add_one(alternative[0]);
             }
@@ -143,14 +144,16 @@ impl ClassSet {
                 if icase {
                     let mut cps = CodePointSet::new();
                     cps.add_one(c);
-                    self.codepoints.add_set(unicode::add_icase_code_points(cps));
+                    self.codepoints
+                        .add_set(unicode::add_icase_code_points(cps, true));
                 } else {
                     self.codepoints.add_one(c);
                 }
             }
             ClassSetOperand::CharacterClassEscape(cps) => {
                 if icase {
-                    self.codepoints.add_set(unicode::add_icase_code_points(cps));
+                    self.codepoints
+                        .add_set(unicode::add_icase_code_points(cps, true));
                 } else {
                     self.codepoints.add_set(cps);
                 }
@@ -172,7 +175,7 @@ impl ClassSet {
                 let mut cps = CodePointSet::new();
                 cps.add_one(c);
                 let cps = if icase {
-                    unicode::add_icase_code_points(cps)
+                    unicode::add_icase_code_points(cps, true)
                 } else {
                     cps
                 };
@@ -180,7 +183,7 @@ impl ClassSet {
             }
             ClassSetOperand::CharacterClassEscape(cps) => {
                 let cps = if icase {
-                    unicode::add_icase_code_points(cps)
+                    unicode::add_icase_code_points(cps, true)
                 } else {
                     cps
                 };
@@ -230,7 +233,7 @@ impl ClassSet {
                 let mut cps = CodePointSet::new();
                 cps.add_one(c);
                 let cps = if icase {
-                    unicode::add_icase_code_points(cps)
+                    unicode::add_icase_code_points(cps, true)
                 } else {
                     cps
                 };
@@ -238,7 +241,7 @@ impl ClassSet {
             }
             ClassSetOperand::CharacterClassEscape(cps) => {
                 let cps = if icase {
-                    unicode::add_icase_code_points(cps)
+                    unicode::add_icase_code_points(cps, true)
                 } else {
                     cps
                 };
@@ -412,11 +415,16 @@ fn codepoints_from_class(ct: CharacterClassType, positive: bool) -> CodePointSet
 
 /// \return a Bracket for a given character escape (positive or negative).
 /// For icase mode, we expand the positive set first, then invert if needed.
-fn make_bracket_class(ct: CharacterClassType, positive: bool, icase: bool) -> ir::Node {
+fn make_bracket_class(
+    ct: CharacterClassType,
+    positive: bool,
+    icase: bool,
+    unicode: bool,
+) -> ir::Node {
     // Get the positive (non-inverted) set, perform any icase expansion, then maybe invert.
     let mut cps = codepoints_from_class_positive(ct);
     if icase {
-        cps = unicode::add_icase_code_points(cps);
+        cps = unicode::add_icase_code_points(cps, unicode);
     }
     if !positive {
         cps = cps.inverted();
@@ -642,6 +650,8 @@ where
                                 unicode_icase: self.flags.unicode_or_unicode_sets()
                                     && self.flags.icase,
                             });
+                            // Only lookaheads are quantifiable assertions.
+                            quantifier_allowed = false;
                         }
                         // Term :: Assertion :: \B
                         'B' => {
@@ -651,6 +661,8 @@ where
                                 unicode_icase: self.flags.unicode_or_unicode_sets()
                                     && self.flags.icase,
                             });
+                            // Only lookaheads are quantifiable assertions.
+                            quantifier_allowed = false;
                         }
                         // Term :: Atom :: \ AtomEscape :: CharacterEscape :: c AsciiLetter
                         // Term :: ExtendedAtom :: \ [lookahead = c]
@@ -924,7 +936,10 @@ where
                 Some(']') => {
                     self.consume(']');
                     if self.flags.icase {
-                        result.cps = unicode::add_icase_code_points(result.cps);
+                        result.cps = unicode::add_icase_code_points(
+                            result.cps,
+                            self.flags.unicode_or_unicode_sets(),
+                        );
                     }
                     return Ok(ir::Node::Bracket(result));
                 }
@@ -1150,7 +1165,10 @@ where
                             let mut cps = CodePointSet::new();
                             cps.add(Interval { first, last });
                             if self.flags.icase {
-                                cps = unicode::add_icase_code_points(cps);
+                                cps = unicode::add_icase_code_points(
+                                    cps,
+                                    self.flags.unicode_or_unicode_sets(),
+                                );
                             }
                             result.codepoints.add_set(cps);
                         }
@@ -1196,7 +1214,10 @@ where
                                 let mut cps = CodePointSet::new();
                                 cps.add(Interval { first, last });
                                 if self.flags.icase {
-                                    cps = unicode::add_icase_code_points(cps);
+                                    cps = unicode::add_icase_code_points(
+                                        cps,
+                                        self.flags.unicode_or_unicode_sets(),
+                                    );
                                 }
                                 result.codepoints.add_set(cps);
                             }
@@ -1340,7 +1361,7 @@ where
                         self.consume('W');
                         let mut cps = codepoints_from_class(CharacterClassType::Words, true);
                         if self.flags.icase {
-                            cps = unicode::add_icase_code_points(cps);
+                            cps = unicode::add_icase_code_points(cps, self.flags.unicode_or_unicode_sets());
                         }
                         Ok(CharacterClassEscape(cps.inverted()))
                     }
@@ -1367,7 +1388,7 @@ where
                                     s.to_vec(),
                                 );
                                 if self.flags.icase {
-                                    cps = unicode::add_icase_code_points(cps);
+                                    cps = unicode::add_icase_code_points(cps, self.flags.unicode_or_unicode_sets());
                                 }
                                 Ok(CharacterClassEscape(cps.inverted()))
                             }
@@ -1616,7 +1637,8 @@ where
             }
             // CharacterEscape :: RegExpUnicodeEscapeSequence
             'u' => {
-                if let Some(c) = self.try_escape_unicode_sequence() {
+                let braces = self.flags.unicode_or_unicode_sets();
+                if let Some(c) = self.try_escape_unicode_sequence(braces) {
                     Ok(c)
                 } else if !self.flags.unicode_or_unicode_sets() {
                     // CharacterEscape :: IdentityEscape :: SourceCharacterIdentityEscape
@@ -1680,6 +1702,7 @@ where
                     CharacterClassType::Digits,
                     c == 'd' as u32,
                     self.flags.icase,
+                    self.flags.unicode_or_unicode_sets(),
                 ))
             }
 
@@ -1689,6 +1712,7 @@ where
                     CharacterClassType::Spaces,
                     c == 's' as u32,
                     self.flags.icase,
+                    self.flags.unicode_or_unicode_sets(),
                 ))
             }
 
@@ -1698,6 +1722,7 @@ where
                     CharacterClassType::Words,
                     c == 'w' as u32,
                     self.flags.icase,
+                    self.flags.unicode_or_unicode_sets(),
                 ))
             }
 
@@ -1715,9 +1740,15 @@ where
                             // For \P (inverted): complement before expansion so that case
                             // variants of the complement are included (existential quantifier).
                             if negate {
-                                cps = unicode::add_icase_code_points(cps.inverted());
+                                cps = unicode::add_icase_code_points(
+                                    cps.inverted(),
+                                    self.flags.unicode_or_unicode_sets(),
+                                );
                             } else {
-                                cps = unicode::add_icase_code_points(cps);
+                                cps = unicode::add_icase_code_points(
+                                    cps,
+                                    self.flags.unicode_or_unicode_sets(),
+                                );
                             }
                             Ok(ir::Node::Bracket(BracketContents { invert: false, cps }))
                         } else {
@@ -1829,12 +1860,15 @@ where
         }
     }
 
+    /// Parse the rest of a `\u` escape. If \p braces, `\u{X..X}` is a code
+    /// point escape, as in the spec's [+UnicodeMode]; without it, `{` is not
+    /// part of the escape.
     #[allow(clippy::branches_sharing_code)]
-    fn try_escape_unicode_sequence(&mut self) -> Option<u32> {
+    fn try_escape_unicode_sequence(&mut self, braces: bool) -> Option<u32> {
         let mut orig_input = self.input.clone();
 
         // Support \u{X..X} (Unicode CodePoint)
-        if self.try_consume('{') {
+        if braces && self.try_consume('{') {
             let mut s = String::new();
             loop {
                 match self.next().and_then(char::from_u32) {
@@ -1929,7 +1963,10 @@ where
 
         if let Some(mut c) = self.next().and_then(char::from_u32) {
             if c == '\\' && self.try_consume('u') {
-                if let Some(escaped) = self.try_escape_unicode_sequence().and_then(char::from_u32) {
+                if let Some(escaped) = self
+                    .try_escape_unicode_sequence(true)
+                    .and_then(char::from_u32)
+                {
                     c = escaped;
                 } else {
                     self.input = orig_input;
@@ -1951,8 +1988,9 @@ where
         loop {
             if let Some(mut c) = self.next().and_then(char::from_u32) {
                 if c == '\\' && self.try_consume('u') {
-                    if let Some(escaped) =
-                        self.try_escape_unicode_sequence().and_then(char::from_u32)
+                    if let Some(escaped) = self
+                        .try_escape_unicode_sequence(true)
+                        .and_then(char::from_u32)
                     {
                         c = escaped;
                     } else {
@@ -2011,47 +2049,27 @@ where
         // Map from group name to all alternative paths where it appears
         let mut named_group_locations: HashMap<String, Vec<AlternativePath>> = HashMap::new();
 
-        loop {
-            match self.next().map(to_char_sat) {
-                Some('\\') => {
-                    self.next();
-                    continue;
-                }
-                Some('[') if self.flags.unicode_sets => {
-                    // In unicode_sets (`v`) mode character classes can nest,
-                    // e.g. `[[a][b]]`, so track bracket depth and stop only at
-                    // the matching `]`.
-                    let mut depth = 1usize;
-                    loop {
-                        match self.next().map(to_char_sat) {
-                            Some('\\') => {
-                                self.next();
-                                continue;
-                            }
-                            Some('[') => depth += 1,
-                            Some(']') => {
-                                depth -= 1;
-                                if depth == 0 {
-                                    break;
-                                }
-                            }
-                            Some(_) => continue,
-                            None => break,
-                        }
-                    }
-                }
-                Some('[') => loop {
-                    match self.next().map(to_char_sat) {
-                        Some('\\') => {
-                            self.next();
-                            continue;
-                        }
-                        Some(']') => break,
-                        Some(_) => continue,
-                        None => break,
-                    }
-                },
-                Some('(') => {
+        // Whether the next character is escaped, and how many classes we're inside.
+        // Classes only nest in unicode_sets (`v`) mode, e.g. `[[a][b]]`.
+        let mut escaped = false;
+        let mut class_depth: usize = 0;
+
+        while let Some(c) = self.next() {
+            if c > CODE_POINT_MAX {
+                return error(format!(
+                    "Pattern contains 0x{c:X}, which is above the maximum code point 0x10FFFF"
+                ));
+            }
+            if escaped {
+                escaped = false;
+                continue;
+            }
+            match to_char_sat(c) {
+                '\\' => escaped = true,
+                '[' if class_depth == 0 || self.flags.unicode_sets => class_depth += 1,
+                ']' if class_depth > 0 => class_depth -= 1,
+                _ if class_depth > 0 => {}
+                '(' => {
                     // Determine whether we're a capturing group, and optionally the name.
                     let is_capturing;
                     let group_name;
@@ -2096,19 +2114,18 @@ where
                     paren_depth += 1;
                     alt_indices.insert(paren_depth, 0);
                 }
-                Some(')') => {
+                ')' => {
                     // Exiting a group
                     if paren_depth > 0 {
                         alt_indices.remove(&paren_depth);
                         paren_depth -= 1;
                     }
                 }
-                Some('|') => {
+                '|' => {
                     // Moving to next alternative at current depth
                     *alt_indices.entry(paren_depth).or_insert(0) += 1;
                 }
-                Some(_) => continue,
-                None => break,
+                _ => {}
             }
         }
 

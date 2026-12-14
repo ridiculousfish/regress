@@ -1628,13 +1628,13 @@ fn run_regexp_unicode_escape() {
 #[rustfmt::skip]
 fn run_regexp_unicode_escape_tc(tc: TestConfig) {
     // From 262 test/language/literals/regexp/u-unicode-esc.js
-    tc.compilef(r#"\u{0}"#, "").test_succeeds("\u{0}");
-    tc.compilef(r#"\u{1}"#, "").test_succeeds("\u{1}");
-    tc.compilef(r#"\u{1}"#, "").test_fails("u");
-    tc.compilef(r#"\u{3f}"#, "").test_succeeds("?");
-    tc.compilef(r#"\u{000000003f}"#, "").test_succeeds("?");
-    tc.compilef(r#"\u{3F}"#, "").test_succeeds("?");
-    tc.compilef(r#"\u{10ffff}"#, "").test_succeeds("\u{10ffff}");
+    tc.compilef(r#"\u{0}"#, "u").test_succeeds("\u{0}");
+    tc.compilef(r#"\u{1}"#, "u").test_succeeds("\u{1}");
+    tc.compilef(r#"\u{1}"#, "u").test_fails("u");
+    tc.compilef(r#"\u{3f}"#, "u").test_succeeds("?");
+    tc.compilef(r#"\u{000000003f}"#, "u").test_succeeds("?");
+    tc.compilef(r#"\u{3F}"#, "u").test_succeeds("?");
+    tc.compilef(r#"\u{10ffff}"#, "u").test_succeeds("\u{10ffff}");
 }
 
 #[test]
@@ -1934,14 +1934,14 @@ fn test_escapes_folding() {
 
 fn test_escapes_folding_tc(tc: TestConfig) {
     // Regression test for failing to fold characters which come from escapes.
-    tc.test_match_fails(r"\u{41}", "", "a");
-    tc.test_match_succeeds(r"\u{41}", "", "A");
-    tc.test_match_fails(r"\u{61}", "", "A");
-    tc.test_match_succeeds(r"\u{61}", "", "a");
-    tc.test_match_succeeds(r"\u{41}", "i", "a");
-    tc.test_match_succeeds(r"\u{41}", "i", "A");
-    tc.test_match_succeeds(r"\u{61}", "i", "a");
-    tc.test_match_succeeds(r"\u{61}", "i", "A");
+    tc.test_match_fails(r"\u0041", "", "a");
+    tc.test_match_succeeds(r"\u0041", "", "A");
+    tc.test_match_fails(r"\u0061", "", "A");
+    tc.test_match_succeeds(r"\u0061", "", "a");
+    tc.test_match_succeeds(r"\u0041", "i", "a");
+    tc.test_match_succeeds(r"\u0041", "i", "A");
+    tc.test_match_succeeds(r"\u0061", "i", "a");
+    tc.test_match_succeeds(r"\u0061", "i", "A");
 }
 
 #[test]
@@ -1953,38 +1953,38 @@ fn test_high_folds_tc(tc: TestConfig) {
     // Regression test for bogus folding.
     // We incorrectly folded certain characters in delta blocks:
     // we folded U+100 to U+101 (correctly) but then U+101 to U+102 (wrong).
-    tc.test_match_succeeds(r"\u{100}", "", "\u{100}");
-    tc.test_match_succeeds(r"\u{100}", "i", "\u{100}");
+    tc.test_match_succeeds(r"\u0100", "", "\u{100}");
+    tc.test_match_succeeds(r"\u0100", "i", "\u{100}");
 
-    tc.test_match_fails(r"\u{100}", "", "\u{101}");
-    tc.test_match_succeeds(r"\u{100}", "i", "\u{101}");
+    tc.test_match_fails(r"\u0100", "", "\u{101}");
+    tc.test_match_succeeds(r"\u0100", "i", "\u{101}");
 
-    tc.test_match_succeeds(r"\u{101}", "", "\u{101}");
-    tc.test_match_succeeds(r"\u{101}", "i", "\u{101}");
+    tc.test_match_succeeds(r"\u0101", "", "\u{101}");
+    tc.test_match_succeeds(r"\u0101", "i", "\u{101}");
 
-    tc.test_match_fails(r"\u{101}", "", "\u{102}");
-    tc.test_match_fails(r"\u{101}", "i", "\u{102}");
+    tc.test_match_fails(r"\u0101", "", "\u{102}");
+    tc.test_match_fails(r"\u0101", "i", "\u{102}");
 
     // Exercise a "mod 4 range":
     //   U+1B8 folds to U+1B9
     //   U+1BC folds to U+1BD
     // Codepoints between fold to themselves.
-    tc.test_match_succeeds(r"\u{1B8}", "", "\u{1B8}");
-    tc.test_match_succeeds(r"\u{1B8}", "i", "\u{1B8}");
-    tc.test_match_fails(r"\u{1B8}", "", "\u{1B9}");
-    tc.test_match_succeeds(r"\u{1B8}", "i", "\u{1B9}");
-    tc.test_match_succeeds(r"\u{1B9}", "", "\u{1B9}");
-    tc.test_match_succeeds(r"\u{1B9}", "i", "\u{1B9}");
-    tc.test_match_fails(r"\u{1B9}", "", "\u{1BA}");
-    tc.test_match_fails(r"\u{1B9}", "i", "\u{1BA}");
-    tc.test_match_succeeds(r"\u{1BC}", "", "\u{1BC}");
-    tc.test_match_succeeds(r"\u{1BC}", "i", "\u{1BC}");
-    tc.test_match_fails(r"\u{1BC}", "", "\u{1BD}");
-    tc.test_match_succeeds(r"\u{1BC}", "i", "\u{1BD}");
-    tc.test_match_succeeds(r"\u{1BD}", "", "\u{1BD}");
-    tc.test_match_succeeds(r"\u{1BD}", "i", "\u{1BD}");
-    tc.test_match_fails(r"\u{1BD}", "", "\u{1BE}");
-    tc.test_match_fails(r"\u{1BD}", "i", "\u{1BE}");
+    tc.test_match_succeeds(r"\u01B8", "", "\u{1B8}");
+    tc.test_match_succeeds(r"\u01B8", "i", "\u{1B8}");
+    tc.test_match_fails(r"\u01B8", "", "\u{1B9}");
+    tc.test_match_succeeds(r"\u01B8", "i", "\u{1B9}");
+    tc.test_match_succeeds(r"\u01B9", "", "\u{1B9}");
+    tc.test_match_succeeds(r"\u01B9", "i", "\u{1B9}");
+    tc.test_match_fails(r"\u01B9", "", "\u{1BA}");
+    tc.test_match_fails(r"\u01B9", "i", "\u{1BA}");
+    tc.test_match_succeeds(r"\u01BC", "", "\u{1BC}");
+    tc.test_match_succeeds(r"\u01BC", "i", "\u{1BC}");
+    tc.test_match_fails(r"\u01BC", "", "\u{1BD}");
+    tc.test_match_succeeds(r"\u01BC", "i", "\u{1BD}");
+    tc.test_match_succeeds(r"\u01BD", "", "\u{1BD}");
+    tc.test_match_succeeds(r"\u01BD", "i", "\u{1BD}");
+    tc.test_match_fails(r"\u01BD", "", "\u{1BE}");
+    tc.test_match_fails(r"\u01BD", "i", "\u{1BE}");
 }
 
 #[test]
@@ -3120,6 +3120,43 @@ fn test_high_unicode_folds_to_ascii_tc(tc: TestConfig) {
     tc.test_match_succeeds(r"^\W$", "iu", "\u{0131}");
 }
 
+#[test]
+fn test_legacy_canonicalize() {
+    test_with_configs(|tc| {
+        // Without u/v, Canonicalize uses toUppercase, but a non-ASCII char must not
+        // map to ASCII. U+017F uppercases to 'S', U+0131 to 'I'.
+        tc.test_match_fails(r"ſ", "i", "s");
+        tc.test_match_fails(r"ſ", "i", "S");
+        tc.test_match_fails(r"s", "i", "\u{017F}");
+        tc.test_match_fails(r"S", "i", "\u{017F}");
+        tc.test_match_fails(r"ı", "i", "i");
+        tc.test_match_fails(r"I", "i", "\u{0131}");
+        tc.test_match_fails(r"(s)\1", "i", "s\u{017F}");
+        tc.test_match_fails("(\u{017F})\\1", "i", "\u{017F}S");
+        // With u, simple case folding applies: U+017F folds to 's'; U+0131 doesn't fold.
+        tc.test_match_succeeds(r"ſ", "iu", "s");
+        tc.test_match_fails(r"ı", "iu", "i");
+        tc.test_match_succeeds(r"(s)\1", "iu", "s\u{017F}");
+
+        // toUppercase is the full mapping. U+1F80 has simple uppercase U+1F88, but
+        // its full uppercase is two characters, so it does not canonicalize.
+        tc.test_match_fails(r"ᾀ", "i", "\u{1F88}");
+        tc.test_match_fails(r"ᾈ", "i", "\u{1F80}");
+        tc.test_match_fails(r"ᾳ", "i", "\u{1FBC}");
+        tc.test_match_succeeds(r"ᾀ", "iu", "\u{1F88}");
+
+        // Only UTF-16 code units canonicalize; supplementary chars never fold without u.
+        tc.test_match_fails("\u{10428}", "i", "\u{10400}");
+        tc.test_match_fails("\u{10400}", "i", "\u{10428}");
+        tc.test_match_succeeds("\u{10428}", "iu", "\u{10400}");
+
+        // Ordinary non-ASCII mappings still apply.
+        tc.test_match_succeeds(r"µ", "i", "\u{039C}");
+        tc.test_match_succeeds(r"ÿ", "i", "\u{0178}");
+        tc.test_match_succeeds(r"ā", "i", "\u{0100}");
+    })
+}
+
 // Regression test for the case where a non-capturing group precedes the named groups,
 // which could cause off-by-one errors in group index tracking.
 #[test]
@@ -3194,4 +3231,45 @@ fn test_find_from_char_boundaries() {
     assert_eq!(re.find_from_ascii("😀", 3).next().unwrap().range(), 3..4);
     // An out-of-range ascii start likewise yields no matches, not a panic.
     assert!(re.find_from_ascii("abc", 4).next().is_none());
+    // match_at follows the same rules.
+    assert!(panics_with_boundary(&|| {
+        let _ = re.match_at("😀", 3);
+    }));
+    assert_eq!(re.match_at(text, 1).unwrap().range(), 1..5);
+    assert!(re.match_at("abc", 3).is_none());
+    assert!(re.match_at("abc", 4).is_none());
+}
+
+// Regex::match_at matches only at the given offset, sees lookbehind context
+// before it, and agrees with find_from wherever find_from's first match
+// starts there.
+#[test]
+fn test_regex_match_at() {
+    let re = Regex::with_flags(r"(?<=é)(b+)|c", "").unwrap();
+    let text = "aébbcé";
+    let m = re.match_at(text, 3).unwrap();
+    assert_eq!((m.range(), m.group(1)), (3..5, Some(3..5)));
+    // Inside the run of b's: lookbehind sees 'b', not 'é'.
+    assert!(re.match_at(text, 4).is_none());
+    // Nothing at 0 even though matches occur later.
+    assert!(re.match_at(text, 0).is_none());
+    assert_eq!(re.match_at(text, 5).unwrap().range(), 5..6);
+
+    for re in [
+        Regex::with_flags(r"(?<=é)(b+)|c", "").unwrap(),
+        Regex::with_flags(r"b*", "").unwrap(),
+        Regex::with_flags(r"^c", "m").unwrap(),
+    ] {
+        for start in (0..=text.len()).filter(|&i| text.is_char_boundary(i)) {
+            let first = re
+                .find_from(text, start)
+                .next()
+                .filter(|m| m.start() == start);
+            assert_eq!(
+                re.match_at(text, start).map(|m| (m.range(), m.captures)),
+                first.map(|m| (m.range(), m.captures)),
+                "{re:?} at {start}"
+            );
+        }
+    }
 }
