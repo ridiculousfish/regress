@@ -80,7 +80,6 @@ impl TestCompiledRegex {
         use regress::backends as rbe;
         #[cfg(feature = "utf16")]
         {
-            // We don't test the PikeVM backend with UTF16 or UCS2.
             if self.tc.encoding == Encoding::Utf16 {
                 return self.match_utf16(input, start);
             } else if self.tc.encoding == Encoding::Ucs2 {
@@ -114,6 +113,30 @@ impl TestCompiledRegex {
         }
     }
 
+    /// Return all matches in UTF-16 `input`, using the backend of the config.
+    #[cfg(feature = "utf16")]
+    fn search_utf16(&self, input: &[u16], start: usize) -> Vec<regress::Match> {
+        match self.tc.backend {
+            #[cfg(feature = "backend-pikevm")]
+            Backend::PikeVM => {
+                regress::backends::find_pikevm_utf16(&self.re, input, start).collect()
+            }
+            Backend::Backtracking => self.re.find_from_utf16(input, start).collect(),
+        }
+    }
+
+    /// Return all matches in UCS-2 `input`, using the backend of the config.
+    #[cfg(feature = "utf16")]
+    fn search_ucs2(&self, input: &[u16], start: usize) -> Vec<regress::Match> {
+        match self.tc.backend {
+            #[cfg(feature = "backend-pikevm")]
+            Backend::PikeVM => {
+                regress::backends::find_pikevm_ucs2(&self.re, input, start).collect()
+            }
+            Backend::Backtracking => self.re.find_from_ucs2(input, start).collect(),
+        }
+    }
+
     /// Encode a string as UTF16, and match against it as UTF16.
     /// 'start' is given as the byte offset into the UTF8 string.
     #[cfg(feature = "utf16")]
@@ -122,7 +145,7 @@ impl TestCompiledRegex {
         // convert the input and start to UTF16.
         let u16_start = input[..start].chars().map(char::len_utf16).sum();
         let u16_input = to_utf16(input);
-        let mut matches: Vec<_> = self.re.find_from_utf16(&u16_input, u16_start).collect();
+        let mut matches: Vec<_> = self.search_utf16(&u16_input, u16_start);
         // Convert any ranges back to UTF8.
         for matc in matches.iter_mut() {
             matc.range = range_from_utf16(&u16_input, matc.range());
@@ -139,7 +162,7 @@ impl TestCompiledRegex {
     pub fn match_ucs2(&self, input: &str, start: usize) -> Vec<regress::Match> {
         let u16_start = input[..start].chars().map(char::len_utf16).sum();
         let u16_input = to_utf16(input);
-        let mut matches: Vec<_> = self.re.find_from_ucs2(&u16_input, u16_start).collect();
+        let mut matches: Vec<_> = self.search_ucs2(&u16_input, u16_start);
         // Convert any ranges back to UTF8.
         for matc in matches.iter_mut() {
             matc.range = range_from_utf16(&u16_input, matc.range());
@@ -166,6 +189,18 @@ impl TestCompiledRegex {
     #[cfg(feature = "utf16")]
     pub fn find_ucs2(&self, input: &str) -> Option<regress::Match> {
         self.match_ucs2(input, 0).into_iter().next()
+    }
+
+    /// Return the first match in `input`, if any, with ranges in u16 units.
+    /// `input` may contain lone surrogates. The regex must be from `compile_u16`.
+    #[cfg(feature = "utf16")]
+    #[track_caller]
+    pub fn find_u16(&self, input: &[u16]) -> Option<regress::Match> {
+        match self.tc.encoding {
+            Encoding::Utf16 => self.search_utf16(input, 0).into_iter().next(),
+            Encoding::Ucs2 => self.search_ucs2(input, 0).into_iter().next(),
+            Encoding::Utf8 => panic!("find_u16 requires a regex from compile_u16"),
+        }
     }
 
     /// Match against a string, returning the first formatted match.
@@ -254,7 +289,10 @@ enum Backend {
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 enum Encoding {
     Utf8,
+    // Only constructed if utf16 is enabled.
+    #[allow(dead_code)]
     Utf16,
+    #[allow(dead_code)]
     Ucs2,
 }
 
@@ -303,6 +341,27 @@ impl TestConfig {
         TestCompiledRegex {
             re: re.unwrap(),
             tc: *self,
+        }
+    }
+
+    /// Compile a pattern given as u16 units, which may contain lone surrogates.
+    /// As in JavaScript, the flags choose the encoding to search: UTF-16 with `u`
+    /// or `v`, otherwise UCS-2. This overrides the encoding of the config.
+    #[cfg(feature = "utf16")]
+    #[track_caller]
+    pub fn compile_u16(&self, pattern: &[u16], flags_str: &str) -> TestCompiledRegex {
+        let mut flags = regress::Flags::from(flags_str);
+        flags.no_opt = !self.optimize;
+        let encoding = if flags.unicode || flags.unicode_sets {
+            Encoding::Utf16
+        } else {
+            Encoding::Ucs2
+        };
+        let re = regress::Regex::from_unicode(pattern.iter().copied().map(u32::from), flags)
+            .unwrap_or_else(|e| panic!("Failed to parse! /{pattern:x?}/{flags_str}: {e}"));
+        TestCompiledRegex {
+            re,
+            tc: TestConfig { encoding, ..*self },
         }
     }
 
@@ -381,36 +440,8 @@ where
         encoding,
     });
 
-    // UTF16 and UCS2.
-    if cfg!(feature = "utf16") {
-        func(TestConfig {
-            ascii: false,
-            optimize: false,
-            backend: Backend::Backtracking,
-            encoding: Encoding::Utf16,
-        });
-
-        func(TestConfig {
-            ascii: false,
-            optimize: true,
-            backend: Backend::Backtracking,
-            encoding: Encoding::Utf16,
-        });
-
-        func(TestConfig {
-            ascii: false,
-            optimize: false,
-            backend: Backend::Backtracking,
-            encoding: Encoding::Ucs2,
-        });
-
-        func(TestConfig {
-            ascii: false,
-            optimize: true,
-            backend: Backend::Backtracking,
-            encoding: Encoding::Ucs2,
-        });
-    }
+    #[cfg(feature = "utf16")]
+    test_with_utf16_and_ucs2(&func);
 }
 
 /// Invoke `F` with each test config.
@@ -448,34 +479,105 @@ where
         encoding: Encoding::Utf8,
     });
 
-    // UTF16 and UCS2.
-    if cfg!(feature = "utf16") {
+    #[cfg(feature = "utf16")]
+    test_with_utf16_and_ucs2(&func);
+}
+
+/// Invoke `func` with each UTF-16 and UCS-2 config.
+#[cfg(feature = "utf16")]
+fn test_with_utf16_and_ucs2<F>(func: &F)
+where
+    F: Fn(TestConfig),
+{
+    // Note we wish to be able to determine the TestConfig from the line number.
+    #[cfg(feature = "backend-pikevm")]
+    {
         func(TestConfig {
             ascii: false,
             optimize: false,
-            backend: Backend::Backtracking,
+            backend: Backend::PikeVM,
             encoding: Encoding::Utf16,
         });
-
         func(TestConfig {
             ascii: false,
             optimize: true,
-            backend: Backend::Backtracking,
+            backend: Backend::PikeVM,
             encoding: Encoding::Utf16,
         });
-
         func(TestConfig {
             ascii: false,
             optimize: false,
-            backend: Backend::Backtracking,
+            backend: Backend::PikeVM,
             encoding: Encoding::Ucs2,
         });
-
         func(TestConfig {
             ascii: false,
             optimize: true,
-            backend: Backend::Backtracking,
+            backend: Backend::PikeVM,
             encoding: Encoding::Ucs2,
         });
     }
+    func(TestConfig {
+        ascii: false,
+        optimize: false,
+        backend: Backend::Backtracking,
+        encoding: Encoding::Utf16,
+    });
+    func(TestConfig {
+        ascii: false,
+        optimize: true,
+        backend: Backend::Backtracking,
+        encoding: Encoding::Utf16,
+    });
+    func(TestConfig {
+        ascii: false,
+        optimize: false,
+        backend: Backend::Backtracking,
+        encoding: Encoding::Ucs2,
+    });
+    func(TestConfig {
+        ascii: false,
+        optimize: true,
+        backend: Backend::Backtracking,
+        encoding: Encoding::Ucs2,
+    });
+}
+
+/// Invoke `func` with each config which can search u16 units, for use with
+/// `compile_u16`.
+#[cfg(feature = "utf16")]
+pub fn test_with_u16_configs<F>(func: F)
+where
+    F: Fn(TestConfig),
+{
+    // compile_u16 replaces this according to the flags.
+    let encoding = Encoding::Utf16;
+    // Note we wish to be able to determine the TestConfig from the line number.
+    #[cfg(feature = "backend-pikevm")]
+    {
+        func(TestConfig {
+            ascii: false,
+            optimize: false,
+            backend: Backend::PikeVM,
+            encoding,
+        });
+        func(TestConfig {
+            ascii: false,
+            optimize: true,
+            backend: Backend::PikeVM,
+            encoding,
+        });
+    }
+    func(TestConfig {
+        ascii: false,
+        optimize: false,
+        backend: Backend::Backtracking,
+        encoding,
+    });
+    func(TestConfig {
+        ascii: false,
+        optimize: true,
+        backend: Backend::Backtracking,
+        encoding,
+    });
 }
