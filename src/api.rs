@@ -1097,6 +1097,31 @@ pub mod backends {
     ) -> exec::Matches<Executor::AsAscii> {
         find::<Executor::AsAscii>(re, text, start)
     }
+
+    /// Like `Regex::find_from_utf16`, but using the PikeVM.
+    #[cfg(all(feature = "utf16", feature = "backend-pikevm"))]
+    pub fn find_pikevm_utf16<'r, 't>(
+        re: &'r Regex,
+        text: &'t [u16],
+        start: usize,
+    ) -> exec::Matches<super::pikevm::PikeVMExecutor<'r, indexing::Utf16Input<'t>>> {
+        let input = indexing::Utf16Input::new(text, re.cr.flags.unicode_or_unicode_sets());
+        exec::Matches::new(
+            super::pikevm::PikeVMExecutor::new(input, &re.cr),
+            input.match_start(start),
+        )
+    }
+
+    /// Like `Regex::find_from_ucs2`, but using the PikeVM.
+    #[cfg(all(feature = "utf16", feature = "backend-pikevm"))]
+    pub fn find_pikevm_ucs2<'r, 't>(
+        re: &'r Regex,
+        text: &'t [u16],
+        start: usize,
+    ) -> exec::Matches<super::pikevm::PikeVMExecutor<'r, indexing::Ucs2Input<'t>>> {
+        let input = indexing::Ucs2Input::new(text, re.cr.flags.unicode_or_unicode_sets());
+        exec::Matches::new(super::pikevm::PikeVMExecutor::new(input, &re.cr), start)
+    }
 }
 
 /// Escapes all special regex characters in a string to make it a literal match.

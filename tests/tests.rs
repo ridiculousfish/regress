@@ -2147,6 +2147,108 @@ fn test_quantifiable_assertion_followed_by_tc(tc: TestConfig) {
         .test_eq("b");
 }
 
+/// U+212A KELVIN SIGN, which matches `k` under /iu but not /i.
+const KELVIN: &str = "\u{212A}";
+
+/// U+017F LATIN SMALL LETTER LONG S, which matches `s` under /iu but not /i.
+const LONG_S: &str = "\u{17F}";
+
+// /i classes must use the non-u Canonicalize, under which U+212A and
+// U+017F fold to nothing in ASCII.
+
+#[test]
+#[ignore = "non-u /i classes use Unicode simple case folding"]
+fn icase_class_does_not_fold_kelvin_or_long_s_without_u() {
+    test_with_configs(|tc| {
+        for pat in [r"[a-z]", r"[k]", r"[s]", r"\w"] {
+            for c in [KELVIN, LONG_S] {
+                tc.test_match_fails(pat, "i", c);
+            }
+        }
+    });
+}
+
+#[test]
+#[ignore = "non-u /i classes use Unicode simple case folding"]
+fn icase_non_word_matches_kelvin_and_long_s_without_u() {
+    test_with_configs(|tc| {
+        for c in [KELVIN, LONG_S] {
+            tc.compilef(r"\W", "i").match1f(c).test_eq(c);
+        }
+    });
+}
+
+#[test]
+fn icase_class_folds_kelvin_and_long_s_with_u() {
+    test_with_configs(|tc| {
+        for (pat, c) in [(r"[k]", KELVIN), (r"[s]", LONG_S), (r"\w", KELVIN)] {
+            tc.compilef(pat, "iu").match1f(c).test_eq(c);
+        }
+        tc.test_match_fails(r"\W", "iu", KELVIN);
+    });
+}
+
+#[test]
+fn icase_single_char_does_not_fold_kelvin_without_u() {
+    test_with_configs(|tc| {
+        tc.test_match_fails("k", "i", KELVIN);
+        tc.test_match_fails("s", "i", LONG_S);
+    });
+}
+
+// Without u, \u{...} is the identity escape `u` plus a quantifier.
+
+#[test]
+#[ignore = "\\u{...} parsed as a code point escape without u"]
+fn brace_escape_is_identity_escape_without_u() {
+    test_with_configs(|tc| {
+        for flags in ["", "i"] {
+            let re = tc.compilef(r"^\u{2}$", flags);
+            re.match1f("uu").test_eq("uu");
+            re.test_fails("\u{2}");
+        }
+    });
+}
+
+#[test]
+fn brace_escape_is_code_point_with_u() {
+    test_with_configs(|tc| {
+        tc.compilef(r"^\u{2}$", "u")
+            .match1f("\u{2}")
+            .test_eq("\u{2}");
+        tc.compilef(r"^\u{1F996}$", "u").match1f("🦖").test_eq("🦖");
+    });
+}
+
+#[test]
+fn astral_code_point_in_group_name_with_u() {
+    test_with_configs(|tc| {
+        tc.compilef("(?<𝒜>a)", "u")
+            .match1_named_group("a", "𝒜")
+            .test_eq("a");
+    });
+}
+
+// Only lookaheads are quantifiable, and only without u; \b and \B never are.
+
+#[test]
+#[ignore = "quantified \\b and \\B accepted"]
+fn quantified_word_boundary_is_error() {
+    for pat in [r"\b+", r"\b{2}", r"\B+", r"\B*", r"a\b?"] {
+        for flags in ["", "u"] {
+            test_parse_fails_flags(pat, flags);
+        }
+    }
+}
+
+#[test]
+fn quantified_lookahead_is_allowed_without_u() {
+    test_with_configs(|tc| {
+        tc.compile(r"(?=a)+a").match1f("a").test_eq("a");
+    });
+    test_parse_fails_flags(r"(?=a)+", "u");
+}
+
 #[cfg(feature = "utf16")]
 mod utf16_tests {
     use super::*;
