@@ -2286,6 +2286,16 @@ fn brace_escape_in_group_name_without_u() {
     });
 }
 
+// JS treats this as two units without u, but &str input has no lone surrogates,
+// so the pair could then never match.
+#[test]
+fn escaped_surrogate_pair_matches_str() {
+    for flags in ["", "i", "u"] {
+        let re = Regex::with_flags(r"^\uD83E\uDD96$", flags).unwrap();
+        assert_eq!(re.find("🦖").map(|m| m.range()), Some(0..4), "/{flags}");
+    }
+}
+
 #[test]
 fn astral_code_point_in_group_name_with_u() {
     test_with_configs(|tc| {

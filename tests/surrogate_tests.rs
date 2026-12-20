@@ -88,6 +88,26 @@ fn high_surrogate_escape_before_other_escape() {
     });
 }
 
+// UTF-16 input is matched by code point. A backreference to a lone surrogate
+// can match another lone surrogate, but not half of a pair.
+#[test]
+fn backreference_does_not_split_pair_with_u() {
+    test_with_u16_configs(|tc| {
+        let re = tc.compile_u16(&to_utf16(r"(\uD83E)\1"), "u");
+        // Two lone high surrogates.
+        assert_eq!(find(&re, &[0xD83E, 0xD83E, 0x41]), Some(0..2));
+        // A lone high surrogate, then T_REX.
+        assert_eq!(find(&re, &[0xD83E, 0xD83E, 0xDD96]), None);
+
+        // Lookbehinds match backwards, so here \1 ends at the low surrogate.
+        let re = tc.compile_u16(&to_utf16(r"(?<=\1(\uDD96))$"), "u");
+        // Two lone low surrogates.
+        assert_eq!(find(&re, &[0x41, 0xDD96, 0xDD96]), Some(3..3));
+        // T_REX, then a lone low surrogate.
+        assert_eq!(find(&re, &[0xD83E, 0xDD96, 0xDD96]), None);
+    });
+}
+
 #[test]
 fn lone_surrogates_match_without_u() {
     test_with_u16_configs(|tc| {
