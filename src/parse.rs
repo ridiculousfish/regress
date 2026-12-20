@@ -396,33 +396,42 @@ fn codepoints_from_class(ct: CharacterClassType, positive: bool) -> CodePointSet
     if positive { cps } else { cps.inverted() }
 }
 
+/// Like codepoints_from_class, but for icase mode, expand the positive set
+/// before inverting it. Thus \W excludes U+017F and U+212A under /iu.
+fn codepoints_from_class_icase(
+    ct: CharacterClassType,
+    positive: bool,
+    icase: bool,
+    unicode: bool,
+) -> CodePointSet {
+    let mut cps = codepoints_from_class_positive(ct);
+    if icase {
+        cps = unicode::add_icase_code_points(cps, unicode);
+    }
+    if positive { cps } else { cps.inverted() }
+}
+
 /// \return a Bracket for a given character escape (positive or negative).
-/// For icase mode, we expand the positive set first, then invert if needed.
 fn make_bracket_class(
     ct: CharacterClassType,
     positive: bool,
     icase: bool,
     unicode: bool,
 ) -> ir::Node {
-    // Get the positive (non-inverted) set, perform any icase expansion, then maybe invert.
-    let mut cps = codepoints_from_class_positive(ct);
-    if icase {
-        cps = unicode::add_icase_code_points(cps, unicode);
-    }
-    if !positive {
-        cps = cps.inverted();
-    }
+    let cps = codepoints_from_class_icase(ct, positive, icase, unicode);
     ir::Node::Bracket(BracketContents { invert: false, cps })
 }
 
-fn add_class_atom(bc: &mut BracketContents, atom: ClassAtom) {
+fn add_class_atom(bc: &mut BracketContents, atom: ClassAtom, icase: bool, unicode: bool) {
     match atom {
         ClassAtom::CodePoint(c) => bc.cps.add_one(c),
         ClassAtom::CharacterClass {
             class_type,
             positive,
         } => {
-            bc.cps.add_set(codepoints_from_class(class_type, positive));
+            bc.cps.add_set(codepoints_from_class_icase(
+                class_type, positive, icase, unicode,
+            ));
         }
         ClassAtom::Range { iv, negate } => {
             if negate {
@@ -905,6 +914,8 @@ where
     /// ES6 21.2.2.13 CharacterClass.
     fn consume_bracket(&mut self) -> Result<ir::Node, Error> {
         self.consume('[');
+        let icase = self.flags.icase;
+        let unicode = self.flags.unicode_or_unicode_sets();
         let invert = self.try_consume('^');
         let mut result = BracketContents {
             invert,
@@ -918,11 +929,8 @@ where
                 }
                 Some(']') => {
                     self.consume(']');
-                    if self.flags.icase {
-                        result.cps = unicode::add_icase_code_points(
-                            result.cps,
-                            self.flags.unicode_or_unicode_sets(),
-                        );
+                    if icase {
+                        result.cps = unicode::add_icase_code_points(result.cps, unicode);
                     }
                     return Ok(ir::Node::Bracket(result));
                 }
@@ -936,14 +944,14 @@ where
 
             // Check for a dash; we may have a range.
             if !self.try_consume('-') {
-                add_class_atom(&mut result, first);
+                add_class_atom(&mut result, first, icase, unicode);
                 continue;
             }
 
             let Some(second) = self.try_consume_bracket_class_atom()? else {
                 // No second atom. For example: [a-].
-                add_class_atom(&mut result, first);
-                add_class_atom(&mut result, ClassAtom::CodePoint(u32::from('-')));
+                add_class_atom(&mut result, first, icase, unicode);
+                result.cps.add_one(u32::from('-'));
                 continue;
             };
 
@@ -968,9 +976,9 @@ where
             }
 
             // If it does not match a range treat as any match single characters.
-            add_class_atom(&mut result, first);
-            add_class_atom(&mut result, ClassAtom::CodePoint(u32::from('-')));
-            add_class_atom(&mut result, second);
+            add_class_atom(&mut result, first, icase, unicode);
+            result.cps.add_one(u32::from('-'));
+            add_class_atom(&mut result, second, icase, unicode);
         }
     }
 

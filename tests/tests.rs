@@ -2224,6 +2224,22 @@ fn icase_class_folds_kelvin_and_long_s_with_u() {
     });
 }
 
+// Under /iu, \W excludes everything which folds to a word character, so [\W]
+// must not pick up `k` and `s` through U+212A and U+017F.
+#[test]
+fn icase_non_word_in_class_with_u() {
+    test_with_configs(|tc| {
+        for flags in ["iu", "iv"] {
+            for c in ["k", "K", "s", "S", KELVIN, LONG_S] {
+                tc.test_match_fails(r"[\W]", flags, c);
+                tc.test_match_fails(r"[\W\d]", flags, c);
+                tc.test_match_succeeds(r"[^\W]", flags, c);
+            }
+            tc.test_match_succeeds(r"[\W]", flags, "-");
+        }
+    });
+}
+
 #[test]
 fn icase_single_char_does_not_fold_kelvin_without_u() {
     test_with_configs(|tc| {
