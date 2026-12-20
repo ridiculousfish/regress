@@ -67,6 +67,27 @@ fn escaped_surrogate_pair_is_one_code_point_with_u() {
     });
 }
 
+// A high surrogate escape only pairs with a low one; any other escape after it
+// stands alone.
+#[test]
+fn high_surrogate_escape_before_other_escape() {
+    test_with_u16_configs(|tc| {
+        for flags in ["", "u"] {
+            let re = tc.compile_u16(&to_utf16(r"\uD83E\u0041"), flags);
+            assert_eq!(find(&re, &[0xD83E, 0x41]), Some(0..2), "/{flags}");
+
+            let re = tc.compile_u16(&to_utf16(r"^[\uD800-\uDBFF\uFFFF]$"), flags);
+            assert_eq!(find(&re, &[0xD83E]), Some(0..1), "/{flags}");
+            assert_eq!(find(&re, &[0xFFFF]), Some(0..1), "/{flags}");
+            assert_eq!(find(&re, &to_utf16("F")), None, "/{flags}");
+        }
+
+        // \u{...} never pairs, so this is two lone surrogates.
+        let re = tc.compile_u16(&to_utf16(r"\uD83E\u{DD96}"), "u");
+        assert_eq!(find(&re, &T_REX), None);
+    });
+}
+
 #[test]
 fn lone_surrogates_match_without_u() {
     test_with_u16_configs(|tc| {
