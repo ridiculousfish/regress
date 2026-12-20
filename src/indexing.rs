@@ -1262,7 +1262,8 @@ impl<'a> InputIndexer for Utf16Input<'a> {
         let new_range = &self.input[self.pos_to_offset(start)..self.pos_to_offset(end)];
         let old_range = &self.input[self.pos_to_offset(range.start)..self.pos_to_offset(range.end)];
 
-        new_range == old_range
+        // Matching is by code point, so don't stop in the middle of a surrogate pair.
+        new_range == old_range && !self.is_inside_surrogate_pair(self.pos_to_offset(*pos))
     }
 
     fn match_bytes<const N: usize, Dir: Direction>(
