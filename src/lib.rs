@@ -78,12 +78,7 @@ assert!(re.find(user_input).is_some());
 
 regress targets ES 2018 syntax. You can refer to the many resources about JavaScript regex syntax.
 
-There are some features which have yet to be implemented:
-
-- Named character classes liks `[[:alpha:]]`
-- Unicode property escapes like `\p{Sc}`
-
-Note the parser assumes the `u` (Unicode) flag, as the non-Unicode path is tied to JS's UCS-2 string encoding and the semantics cannot be usefully expressed in Rust.
+Without the `u` or `v` flag, patterns use JavaScript's non-Unicode syntax and case folding. For example, `\u{61}` matches "a" only with `u` or `v`. However, `&str` input is always matched by whole characters, never by UTF-16 code unit.
 
 # Unicode remarks
 
