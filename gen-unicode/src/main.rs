@@ -18,7 +18,7 @@ mod string_properties;
 const CODE_POINT_BITS: u32 = 20;
 const LENGTH_BITS: u32 = 32 - CODE_POINT_BITS;
 
-// Our length is stored with a bias of -1, so no need to subtract 1.
+// The longest block a FoldRange holds. Its length is stored minus 1, so 12 bits hold up to 4096.
 const MAX_LENGTH: u32 = 1 << LENGTH_BITS;
 
 const UCD_PATH: &str = "/tmp/ucd-17.0.0";
@@ -243,7 +243,7 @@ impl DeltaBlock {
         if self.folds.is_empty() {
             // New block.
             true
-        } else if fp.orig - self.first().orig > MAX_LENGTH {
+        } else if fp.orig - self.first().orig >= MAX_LENGTH {
             // Length would be too big.
             false
         } else if self.delta() != fp.delta() {
@@ -303,5 +303,20 @@ mod tests {
         ranges.sort();
         merge_sorted_ranges(&mut ranges);
         assert_eq!(ranges, vec![(1024, 1327)]);
+    }
+
+    #[test]
+    fn delta_block_grows_to_max_length() {
+        let fp = |orig| FoldPair {
+            orig,
+            folded: orig + 1,
+        };
+        let mut db = DeltaBlock::create(fp(0));
+        for orig in 1..MAX_LENGTH {
+            assert!(db.can_append(fp(orig)));
+            db.append(fp(orig));
+        }
+        assert_eq!(db.length(), MAX_LENGTH as usize);
+        assert!(!db.can_append(fp(MAX_LENGTH)));
     }
 }
