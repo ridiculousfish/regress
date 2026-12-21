@@ -1443,6 +1443,32 @@ fn named_capture_groups_in_order() {
     test_with_configs(named_capture_groups_in_order_tc)
 }
 
+fn named_capture_groups_in_lookbehind_tc(tc: TestConfig) {
+    // A lookbehind body is matched backwards, but group names still belong to
+    // the groups they are written on.
+    let re = tc.compile(r"(?<=(?<z>a)(b))c");
+    let m = re.find("abc").unwrap();
+    assert_eq!(m.named_group("z"), Some(0..1));
+    assert_eq!(m.named_groups().collect::<Vec<_>>(), [("z", Some(0..1))]);
+
+    let re = tc.compile(r"(?<=(?<x>a)(?<y>b))c");
+    let m = re.find("abc").unwrap();
+    assert_eq!(
+        m.named_groups().collect::<Vec<_>>(),
+        [("x", Some(0..1)), ("y", Some(1..2))]
+    );
+
+    let re = tc.compile(r"(?<=(?<x>a)(b)(?<y>c))d");
+    let m = re.find("abcd").unwrap();
+    assert_eq!(m.named_group("x"), Some(0..1));
+    assert_eq!(m.named_group("y"), Some(2..3));
+}
+
+#[test]
+fn named_capture_groups_in_lookbehind() {
+    test_with_configs(named_capture_groups_in_lookbehind_tc)
+}
+
 #[test]
 fn run_regexp_named_capture_groups() {
     test_with_configs(run_regexp_named_capture_groups_tc)
