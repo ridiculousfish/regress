@@ -140,6 +140,14 @@ impl First {
     fn arbitrary() -> Self {
         Self::consumes(AbstractStartPredicate::Arbitrary)
     }
+
+    /// \return what an alternation of self and other can consume first.
+    fn or(self, other: First) -> First {
+        First {
+            pred: union(self.pred, other.pred),
+            nullable: self.nullable || other.nullable,
+        }
+    }
 }
 
 /// \return the disjunction of two optional predicates, where None contributes nothing.
@@ -236,22 +244,12 @@ fn compute_first(n: &Node) -> First {
         // rather than recurse down it.
         Node::Alt(left, right) => {
             let mut first = compute_first(left);
-            let mut rest = &**right;
-            loop {
-                let (arm, next) = match rest {
-                    Node::Alt(left, right) => (&**left, Some(&**right)),
-                    last => (last, None),
-                };
-                let arm = compute_first(arm);
-                first = First {
-                    pred: union(first.pred, arm.pred),
-                    nullable: first.nullable || arm.nullable,
-                };
-                match next {
-                    Some(next) => rest = next,
-                    None => break first,
-                }
+            let mut rest = right.as_ref();
+            while let Node::Alt(left, right) = rest {
+                first = first.or(compute_first(left));
+                rest = right.as_ref();
             }
+            first.or(compute_first(rest))
         }
 
         // Brackets get a bitmap.
