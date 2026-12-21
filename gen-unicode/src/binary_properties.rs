@@ -68,7 +68,7 @@ impl GenUnicode {
         property_enum.new_variant("Assigned");
 
         self.scope
-            .raw("pub(crate) const ASCII: [Interval; 1] = [Interval::new(0, 127)];");
+            .raw("pub(crate) const ASCII: [Interval; 1] = [Interval::new(0x0000, 0x007F)];");
 
         self.scope
             .new_fn("ascii_ranges")
@@ -78,7 +78,7 @@ impl GenUnicode {
             .doc("Return the code point ranges of the 'ASCII' Unicode property.");
 
         self.scope
-            .raw("pub(crate) const ANY: [Interval; 1] = [Interval::new(0, 1114111)];");
+            .raw("pub(crate) const ANY: [Interval; 1] = [Interval::new(0x0000, 0x10FFFF)];");
 
         self.scope
             .new_fn("any_ranges")

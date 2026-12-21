@@ -1,5 +1,6 @@
 use crate::{
-    GenUnicode, codepoints_to_range, format_interval_table, merge_sorted_ranges, remove_codepoints,
+    GenUnicode, codepoints_to_range, format_interval_table, hex, merge_sorted_ranges,
+    remove_codepoints,
 };
 use codegen::{Block, Enum, Function};
 
@@ -292,7 +293,7 @@ impl GenUnicode {
                     samples.len(),
                     samples
                         .iter()
-                        .map(|cp| cp.to_string())
+                        .map(|&cp| hex(cp))
                         .collect::<Vec<_>>()
                         .join(", ")
                 ));
@@ -314,7 +315,7 @@ impl GenUnicode {
                     test_codepoints.len(),
                     test_codepoints
                         .iter()
-                        .map(|(start, end)| format!("{}..={}", start, end))
+                        .map(|&(start, end)| format!("{}..={}", hex(start), hex(end)))
                         .collect::<Vec<String>>()
                         .join(", ")
                 ));

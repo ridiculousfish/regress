@@ -23,6 +23,11 @@ const MAX_LENGTH: u32 = 1 << LENGTH_BITS;
 
 const UCD_PATH: &str = "/tmp/ucd-17.0.0";
 
+/// Format a code point as Rust hex, like `0x00A9`, the way Unicode writes `U+00A9`.
+pub(crate) fn hex(cp: u32) -> String {
+    format!("0x{cp:04X}")
+}
+
 pub(crate) struct GenUnicode {
     pub(crate) scope: Scope,
     pub(crate) scope_tests: Scope,
@@ -280,7 +285,7 @@ pub(crate) fn format_interval_table(name: &str, codepoints: &[(u32, u32)]) -> St
         codepoints.len(),
         codepoints
             .iter()
-            .map(|(first, last)| format!("Interval::new({}, {}),", first, last))
+            .map(|&(first, last)| format!("Interval::new({}, {}),", hex(first), hex(last)))
             .collect::<Vec<String>>()
             .join("")
     )

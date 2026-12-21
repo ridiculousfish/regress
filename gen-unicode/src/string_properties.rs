@@ -1,4 +1,4 @@
-use crate::{GenUnicode, UCD_PATH};
+use crate::{GenUnicode, UCD_PATH, hex};
 use codegen::{Block, Enum, Function};
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -115,7 +115,7 @@ impl GenUnicode {
                 sets.iter()
                     .map(|codepoints| codepoints
                         .iter()
-                        .map(|cp| cp.value().to_string())
+                        .map(|cp| hex(cp.value()))
                         .collect::<Vec<String>>()
                         .join(","))
                     .map(|s| format!("&[{}],", s.as_str()))
