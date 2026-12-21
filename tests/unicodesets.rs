@@ -3398,3 +3398,30 @@ fn unicode_sets_unicode_mode() {
         }
     });
 }
+
+/// A property of strings outside a class matches its longest string first, the same as
+/// inside a class. The unanchored match must take the whole ZWJ sequence, not just its
+/// first emoji (which is also in RGI_Emoji, through Basic_Emoji). Checked against V8.
+#[test]
+fn unicode_sets_property_of_strings_longest_first() {
+    const FAMILY: &str = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}";
+    const KEYCAP: &str = "#\u{FE0F}\u{20E3}";
+    test_with_configs(|tc| {
+        for flags in ["v", "vi"] {
+            for pattern in [r"\p{RGI_Emoji}", r"[\p{RGI_Emoji}]"] {
+                assert_eq!(tc.compilef(pattern, flags).match1f(FAMILY), FAMILY);
+                assert_eq!(tc.compilef(pattern, flags).match1f(KEYCAP), KEYCAP);
+            }
+            assert_eq!(
+                tc.compilef(r"\p{RGI_Emoji_ZWJ_Sequence}", flags)
+                    .match1f(FAMILY),
+                FAMILY
+            );
+            assert_eq!(
+                tc.compilef(r"x\p{RGI_Emoji}", flags)
+                    .match1f(&format!("x{FAMILY}")),
+                format!("x{FAMILY}")
+            );
+        }
+    });
+}
