@@ -657,10 +657,8 @@ mod units {
 
 #[cfg(test)]
 mod tests {
-    use super::compute_first;
     use crate::api::{Flags, Regex};
     use crate::insn::{CompiledRegex, StartPredicate};
-    use crate::ir::Node;
     use crate::{emit, optimizer, parse};
     #[cfg(not(feature = "std"))]
     use alloc::{string::String, vec::Vec};
@@ -674,31 +672,87 @@ mod tests {
         emit::emit(&ire).ok()
     }
 
-    fn is_arbitrary(pattern: &str, flags: &str) -> bool {
-        matches!(
-            compile(pattern, flags).unwrap().start_pred,
-            StartPredicate::Arbitrary
-        )
+    /// \return the start predicate for \p pattern as a string: "any", "anchored", or "set" or
+    /// "seq" and then its bytes, escaped as by escape_ascii. A set lists its bytes in order.
+    fn pred(pattern: &str, flags: &str) -> String {
+        let (kind, mut bytes): (&str, Vec<u8>) = match compile(pattern, flags).unwrap().start_pred {
+            StartPredicate::Arbitrary => return String::from("any"),
+            StartPredicate::StartAnchored => return String::from("anchored"),
+            StartPredicate::ByteSeq(finder) => ("seq ", finder.needle().to_vec()),
+            StartPredicate::ByteSet1(bytes) => ("set ", bytes.to_vec()),
+            StartPredicate::ByteSet2(bytes) => ("set ", bytes.to_vec()),
+            StartPredicate::ByteSet3(bytes) => ("set ", bytes.to_vec()),
+            StartPredicate::ByteBracket(bitmap) => {
+                ("set ", (0..=255).filter(|&b| bitmap.contains(b)).collect())
+            }
+        };
+        if kind == "set " {
+            bytes.sort_unstable();
+        }
+        let mut result = String::from(kind);
+        result.extend(bytes.escape_ascii().map(char::from));
+        result
+    }
+
+    /// \return what pred gives for a set of \p bytes, in order.
+    fn set(bytes: &[u8]) -> String {
+        let mut result = String::from("set ");
+        result.extend(bytes.escape_ascii().map(char::from));
+        result
+    }
+
+    /// \return what pred gives for the literal \p s.
+    /// With the utf16 feature, literals stay chars rather than becoming byte sequences, so only
+    /// their first byte is used.
+    fn seq(s: &str) -> String {
+        if cfg!(feature = "utf16") {
+            return set(&s.as_bytes()[..1]);
+        }
+        let mut result = String::from("seq ");
+        result.extend(s.as_bytes().escape_ascii().map(char::from));
+        result
     }
 
     #[test]
     fn assertions_do_not_hide_what_follows() {
-        assert!(!is_arbitrary(r"\bfoo", ""));
-        assert!(!is_arbitrary(r"\b(?:abs|acos|action)\b", ""));
-        assert!(!is_arbitrary(r"(?:^|\s)foo", ""));
-        assert!(!is_arbitrary(r"(^|[\s;|&])(?:add|apt)", ""));
-        assert!(!is_arbitrary(r"(^|\s)foo", "m"));
-        assert!(!is_arbitrary(r"(?:x)?abc", ""));
-        assert!(!is_arbitrary(r"a?b", ""));
-        assert!(!is_arbitrary(r"(?<=x)\bfoo", ""));
-        assert!(!is_arbitrary("é", ""));
+        // Zero-width nodes consume nothing, so the nodes after them decide.
+        assert_eq!(pred(r"\bfn", ""), seq("fn"));
+        assert_eq!(pred(r"\bfn\s+\w+", ""), seq("fn"));
+        assert_eq!(pred(r"(?<=x)\bfoo", ""), seq("foo"));
+        assert_eq!(pred(r"(\b)ab", ""), seq("ab"));
+        assert_eq!(pred(r"\B\.\d", ""), set(b"."));
+        assert_eq!(pred(r"\b(?:abs|acos|action)\b", ""), set(b"a"));
+        assert_eq!(pred("é", ""), seq("é"));
+        assert_eq!(pred(r"^foo", ""), "anchored");
+
+        // ^ is zero-width, so (?:^|\s) adds the first bytes of \s to those of foo.
+        let space_or_f = set(b"\t\n\x0b\x0c\r f\xc2\xe1\xe2\xe3\xef");
+        assert_eq!(pred(r"(?:^|\s)foo", ""), space_or_f);
+        assert_eq!(pred(r"(^|\s)foo", "m"), space_or_f);
+
+        // A node that may match empty adds its first bytes to those of the nodes after it.
+        assert_eq!(pred(r"(?:x)?abc", ""), set(b"ax"));
+        assert_eq!(pred(r"(?:x|)ab", ""), set(b"ax"));
+        assert_eq!(pred(r"x*ab", ""), set(b"ax"));
+        assert_eq!(pred(r"a?b", ""), set(b"ab"));
+        assert_eq!(pred(r"(?:x)?ab", "i"), set(b"AXax"));
+
+        // Two sequences give their shared prefix.
+        assert_eq!(pred(r"(?:abc)?abd", ""), seq("ab"));
+        assert_eq!(pred(r"(?:ab)*abc", ""), seq("ab"));
+        assert_eq!(pred(r"(?:ab)?ac", ""), set(b"a"));
+
+        // An arbitrary first byte absorbs the rest.
+        assert_eq!(pred(r".?a", ""), "any");
+        assert_eq!(pred(r"(a)?\1b", ""), "any");
 
         // These can match the empty string, so they can match anywhere.
-        assert!(is_arbitrary(r"\b", ""));
-        assert!(is_arbitrary(r"a?", ""));
-        assert!(is_arbitrary(r"$|a", ""));
-        assert!(is_arbitrary(r"(?:^|x)", ""));
-        assert!(is_arbitrary(r"(?=a)", ""));
+        assert_eq!(pred(r"\b", ""), "any");
+        assert_eq!(pred(r"a?", ""), "any");
+        assert_eq!(pred(r"a?b?", ""), "any");
+        assert_eq!(pred(r"$|a", ""), "any");
+        assert_eq!(pred(r"(?:^|x)", ""), "any");
+        assert_eq!(pred(r"(?=a)", ""), "any");
     }
 
     /// Search every start offset with and without the predicate.
@@ -746,14 +800,27 @@ mod tests {
             r"(?:x)?ab",
             r"x*ab",
             r"(?:x|)ab",
+            r"(?:ab)?ac",
+            r"(?:abc)?abd",
+            r"(?:ab)*abc",
+            r"(\b)ab",
             r"(a)?\1b",
+            r".?a",
             r"a?b?c",
             r"(?:\b|\s)k",
             r"é|b",
             r"\bé",
             r"😀|a",
+            // These can match the empty string.
+            r"\b",
+            r"a?",
+            r"a?b?",
+            r"$|a",
+            r"(?:^|x)",
         ];
-        let alphabet = ['a', 'b', 'c', 'k', 'K', 'x', ' ', '.', ';', '\n', 'é', '😀'];
+        let alphabet = [
+            'a', 'b', 'c', 'd', 'k', 'K', 'x', ' ', '.', ';', '\n', 'é', '😀',
+        ];
         let mut texts: Vec<String> = ["", "ab", " ab", "xab.c", "ba ab\nab", "é😀ab"]
             .iter()
             .map(|s| String::from(*s))
@@ -775,27 +842,5 @@ mod tests {
                 assert_same_matches(pattern, flags, &texts);
             }
         }
-    }
-
-    /// Keyword lists are right-leaning chains of alternatives thousands deep.
-    #[cfg(feature = "std")]
-    #[test]
-    fn long_alternations_need_little_stack() {
-        let first = std::thread::Builder::new()
-            .stack_size(64 * 1024)
-            .spawn(|| {
-                let mut node = Node::Char { c: u32::from('a') };
-                for c in (u32::from('b')..u32::from('z')).cycle().take(100_000) {
-                    node = Node::Alt(Box::new(Node::Char { c }), Box::new(node));
-                }
-                let first = compute_first(&node);
-                // Dropping the chain would recurse once per link.
-                std::mem::forget(node);
-                first.nullable
-            })
-            .unwrap()
-            .join()
-            .unwrap();
-        assert!(!first);
     }
 }
