@@ -157,6 +157,14 @@ pub enum Insn {
         secondary: JumpTarget,
     },
 
+    /// An Alt whose primary branch must begin with a byte in
+    /// `alt_first_bytes[first]`. Matching forwards over bytes, any other next
+    /// byte goes straight to the secondary branch.
+    AltFirst {
+        secondary: JumpTarget,
+        first: u32,
+    },
+
     /// Enter a capture group.
     BeginCaptureGroup(CaptureGroupID),
 
@@ -347,6 +355,9 @@ pub struct CompiledRegex {
 
     // Predicate to rapidly find the first potential match.
     pub start_pred: StartPredicate,
+
+    // The first bytes of the primary branch of each AltFirst instruction.
+    pub alt_first_bytes: Vec<ByteBitmap>,
 
     // The same predicate in code units, for UTF-16 and UCS-2 input.
     // An anchored regex is still recognized by `start_pred`.

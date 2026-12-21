@@ -1086,6 +1086,24 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                         next_or_bt!(true);
                     }
 
+                    &Insn::AltFirst { secondary, first } => {
+                        // The first bytes are those the branch begins with
+                        // forwards; backwards, or over code units, it is tried
+                        // as any Alt.
+                        if Dir::FORWARD && Input::CODE_UNITS_ARE_BYTES {
+                            let viable = match input.peek_byte_right(pos) {
+                                Some(byte) => re.alt_first_bytes[first as usize].contains(byte),
+                                None => false,
+                            };
+                            if !viable {
+                                ip = secondary as usize;
+                                continue 'nextinsn;
+                            }
+                        }
+                        self.push_backtrack(BacktrackInsn::SetPosition { ip: secondary, pos });
+                        next_or_bt!(true);
+                    }
+
                     Insn::EnterLoop { .. } | Insn::EnterLoopLarge { .. } => {
                         // Entering a loop, not re-entering it.
                         match self.run_loop(&re.loop_fields(ip), pos, ip, true) {
