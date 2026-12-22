@@ -3425,3 +3425,43 @@ fn unicode_sets_property_of_strings_longest_first() {
         }
     });
 }
+
+/// The properties of strings are disjoint, and need the `v` flag. The strings of each
+/// property are tested in unicode_property_escapes.rs.
+#[test]
+fn unicode_sets_properties_of_strings_are_disjoint() {
+    const SAMPLES: [(&str, &str); 6] = [
+        ("Basic_Emoji", "\u{A9}\u{FE0F}"),
+        ("Emoji_Keycap_Sequence", "#\u{FE0F}\u{20E3}"),
+        // Zimbabwe, from the regional indicators "ZW".
+        ("RGI_Emoji_Flag_Sequence", "\u{1F1FF}\u{1F1FC}"),
+        // Index pointing up, with light skin tone.
+        ("RGI_Emoji_Modifier_Sequence", "\u{261D}\u{1F3FB}"),
+        // England, from a black flag, the tags "gbeng", and a cancel tag.
+        (
+            "RGI_Emoji_Tag_Sequence",
+            "\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}",
+        ),
+        // Broken chain, from a chain and a collision.
+        (
+            "RGI_Emoji_ZWJ_Sequence",
+            "\u{26D3}\u{FE0F}\u{200D}\u{1F4A5}",
+        ),
+    ];
+    test_with_configs(|tc| {
+        for (property, _) in SAMPLES {
+            let regex = tc.compilef(&format!(r"^\p{{{property}}}$"), "v");
+            for (owner, sample) in SAMPLES {
+                if property == owner {
+                    regex.test_succeeds(sample);
+                } else {
+                    regex.test_fails(sample);
+                }
+            }
+        }
+    });
+    for (property, _) in SAMPLES {
+        test_parse_fails_flags(&format!(r"\p{{{property}}}"), "u");
+    }
+    test_parse_fails_flags(r"\p{RGI_Emoji}", "u");
+}
