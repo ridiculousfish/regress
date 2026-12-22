@@ -2857,6 +2857,17 @@ fn test_empty_alternation_in_capture_tc(tc: TestConfig) {
 }
 
 #[test]
+fn test_lookaround_backtrack_scope() {
+    test_with_configs(|tc: TestConfig| {
+        // The successful assertion commits to "a". The failing backreference
+        // and end anchor must retry the outer alternative, not "ab" inside it.
+        tc.compile(r"(?=(a|ab))\1$|ab").match1f("ab").test_eq("ab,");
+        // A failing nested assertion must leave the outer alternative intact.
+        tc.compile(r"(?=a(?!b|c))a|ab").match1f("ab").test_eq("ab");
+    });
+}
+
+#[test]
 fn test_capture_bounds_restored_on_backtrack() {
     test_with_configs(|tc: TestConfig| {
         // A positive lookaround's captures must be undone when backtracking
