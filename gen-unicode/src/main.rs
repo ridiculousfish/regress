@@ -97,6 +97,8 @@ fn main() {
 
     r#gen.scope.import("crate::unicode", "FoldRange");
     r#gen.scope.import("crate::codepointset", "Interval");
+    r#gen.scope.import("crate::sequences", "Ends");
+    r#gen.scope.import("crate::sequences", "SequenceRange");
 
     r#gen.generate_binary_properties();
     r#gen.generate_case_folds();

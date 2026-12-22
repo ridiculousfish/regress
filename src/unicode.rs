@@ -1,13 +1,14 @@
-use crate::codepointset::{CodePointSet, Interval};
+use crate::codepointset::{CodePoint, CodePointSet, Interval};
+use crate::sequences;
 use crate::unicodetables::{
     FOLDS, LEGACY_CANONICALIZE, binary_property_ranges, general_category_property_value_ranges,
-    script_extensions_value_ranges, script_value_ranges, string_property_sets,
+    script_extensions_value_ranges, script_value_ranges, string_property_sequences,
     unicode_property_binary_from_str, unicode_property_value_general_category_from_str,
     unicode_property_value_script_from_str, unicode_string_property_from_str,
 };
 use crate::util::SliceHelp;
 #[cfg(not(feature = "std"))]
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec::Vec};
 use core::cmp::Ordering;
 
 // CodePointRange packs a code point, a length, and a few bits for its client into a u32.
@@ -369,8 +370,7 @@ pub fn add_icase_code_points(mut input: CodePointSet, unicode: bool) -> CodePoin
 
 pub(crate) enum PropertyEscapeKind {
     CharacterClass(&'static [Interval]),
-    /// The strings of a property, as tables whose union is the property.
-    StringSet(&'static [&'static [&'static [u32]]]),
+    StringSet(Vec<Box<[CodePoint]>>),
 }
 
 #[derive(Debug, Copy, Clone)]
@@ -415,7 +415,9 @@ pub(crate) fn unicode_property_from_str(
                 )));
             }
             if unicode_sets && let Some(value) = unicode_string_property_from_str(s) {
-                return Some(PropertyEscapeKind::StringSet(string_property_sets(&value)));
+                return Some(PropertyEscapeKind::StringSet(sequences::strings(
+                    string_property_sequences(&value),
+                )));
             }
             Some(PropertyEscapeKind::CharacterClass(
                 general_category_property_value_ranges(

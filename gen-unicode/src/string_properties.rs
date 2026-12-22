@@ -1,7 +1,8 @@
-use crate::{GenUnicode, UCD_PATH, hex};
+use crate::{GenUnicode, UCD_PATH, hex, merge_sorted_ranges};
 use codegen::{Block, Enum, Function};
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt::Write;
 use std::fs::File;
 use std::io::{self, BufRead};
 use std::str::FromStr;
@@ -10,7 +11,7 @@ use ucd_parse::{Codepoint, CodepointRange};
 const UCD_PATH_EMOJI_SEQUENCES: &str = "/emoji-sequences.txt";
 const UCD_PATH_EMOJI_ZWJ_SEQUENCES: &str = "/emoji-zwj-sequences.txt";
 
-/// The properties whose union is RGI_Emoji.
+/// The properties whose union is RGI_Emoji, in sorted order.
 const RGI_EMOJI_PARTS: [&str; 6] = [
     "Basic_Emoji",
     "Emoji_Keycap_Sequence",
@@ -19,6 +20,105 @@ const RGI_EMOJI_PARTS: [&str; 6] = [
     "RGI_Emoji_Tag_Sequence",
     "RGI_Emoji_ZWJ_Sequence",
 ];
+
+/// A list of sorted sets of code points. Choosing one from each set, in order, gives a string.
+/// See sequences.rs for how these are stored.
+type Sequence = Vec<Vec<u32>>;
+
+/// Combine strings into patterns that allow a set of code points at each position.
+///
+/// Start with one pattern per string and work from right to left. At each
+/// position, merge patterns only if they have the same prefix to the left
+/// and the same already-compressed suffix to the right. Combine the code
+/// points at the current position into one set for the next pass.
+///
+/// For example, given `ax`, `ay`, and `bx`, the first pass merges `ax` and `ay`
+/// into `a[xy]`. The next pass keeps `a[xy]` and `bx` separate because their
+/// second positions differ. Merging them into `[ab][xy]` would also produce `by`.
+/// If `by` is in the input too, the first pass gives `a[xy]` and `b[xy]`, so the
+/// second pass can merge them into `[ab][xy]`.
+fn to_sequences(strings: &BTreeSet<Vec<u32>>) -> BTreeSet<Sequence> {
+    // We're going to construct `sequences` as a naive set and merge as we go, right to left.
+    // For example, abc starts as [a][b][c].
+    let mut sequences: BTreeSet<Sequence> = strings
+        .iter()
+        .map(|string| string.iter().map(|&cp| vec![cp]).collect())
+        .collect();
+
+    // abc, abd, aec, aed become ab[cd] and ae[cd] after the first pass.
+    let longest = strings.iter().map(Vec::len).max().unwrap_or(0);
+    for position in (0..longest).rev() {
+        // 1. Only sequences with a code point in this column participate.
+        // Carry the rest over to the next pass unchanged.
+        let (longer, shorter) = sequences.into_iter().partition(|s| s.len() > position);
+        sequences = shorter;
+
+        // 2. Group sequences that agree everywhere except this column.
+        // The key is everything we keep. The value collects the alternatives
+        // for the column we removed.
+        //
+        //     sequence    key      removed
+        //     ab[cd]      a[cd]    b
+        //     ae[cd]      a[cd]    e
+        //
+        // Both keys have the same prefix a and the same compressed suffix [cd].
+        // A sequence like ab[c] would have a different key and stay separate.
+        let mut merged: BTreeMap<Sequence, Vec<u32>> = BTreeMap::new();
+        for mut sequence in longer {
+            let set = sequence.remove(position);
+
+            // We haven't visited this column yet, so each set holds one
+            // code point. For a fixed key, BTreeSet yields these in sorted
+            // order without duplicates, so we can simply append them.
+            merged.entry(sequence).or_default().extend(set);
+        }
+
+        // 3. Put the combined set back into the gap in each key.
+        // Inserting [be] at position 1 in a[cd] gives a[be][cd].
+        // On the next pass, the entire suffix [be][cd] must match.
+        for (mut sequence, set) in merged {
+            sequence.insert(position, set);
+            sequences.insert(sequence);
+        }
+    }
+    sequences
+}
+
+/// Return every string a sequence describes: all the ways to choose one code
+/// point from each set, in order. This reverses `to_sequences`.
+///
+/// For example, `[ab][x][12]` gives `ax1`, `ax2`, `bx1`, and `bx2`.
+fn expand(sequence: &Sequence) -> Vec<Vec<u32>> {
+    // Start with the empty string, and extend by each set in turn.
+    // For [ab][x][12], the strings are a, b, then ax, bx, then ax1, ax2, bx1, bx2.
+    let mut strings = vec![vec![]];
+    for set in sequence {
+        let mut extended = Vec::new();
+        for prefix in &strings {
+            for &cp in set {
+                let mut string = prefix.clone();
+                string.push(cp);
+                extended.push(string);
+            }
+        }
+        strings = extended;
+    }
+    strings
+}
+
+/// Return the first and last code points of each range in a sequence,
+/// with the name of what the range ends.
+fn sequence_ranges(sequence: &Sequence) -> Vec<(u32, u32, &'static str)> {
+    let mut result = Vec::new();
+    for set in sequence {
+        let mut ranges = set.iter().map(|&cp| (cp, cp)).collect();
+        merge_sorted_ranges(&mut ranges);
+        result.extend(ranges.iter().map(|&(first, last)| (first, last, "Nothing")));
+        result.last_mut().unwrap().2 = "Set";
+    }
+    result.last_mut().unwrap().2 = "Sequence";
+    result
+}
 
 fn parse_file(path: &str, properties: &mut HashMap<String, Vec<Vec<Codepoint>>>) {
     let file = File::open(path).unwrap();
@@ -79,12 +179,12 @@ impl GenUnicode {
             .derive("Clone")
             .derive("Copy");
 
-        let mut as_ranges_fn = Function::new("string_property_sets");
+        let mut as_ranges_fn = Function::new("string_property_sequences");
         as_ranges_fn
             .vis("pub(crate)")
             .arg("value", "&UnicodeStringProperty")
-            .ret("&'static [&'static [&'static [u32]]]")
-            .doc("Return the strings of a property, as a list of tables to be concatenated.")
+            .ret("&'static [SequenceRange]")
+            .doc("Return the sequences which describe the strings of a property.")
             .line("use UnicodeStringProperty::*;");
         let mut as_ranges_fn_match_block = Block::new("match value");
 
@@ -96,41 +196,56 @@ impl GenUnicode {
             .line("use UnicodeStringProperty::*;");
         let mut property_from_str_fn_match_block = Block::new("match s");
 
+        // RGI_Emoji is the union of the other properties, so it is the whole table.
+        assert!(
+            property_sets
+                .iter()
+                .map(|(name, _, _)| name)
+                .eq(&RGI_EMOJI_PARTS),
+            "the emoji data must have exactly the parts of RGI_Emoji"
+        );
+
+        let mut table = String::new();
+        let mut table_len = 0;
         for (name, name_enum, sets) in &property_sets {
-            self.scope.raw(format!(
-                "const {}: &[&[u32]; {}] = &[{}];",
-                name.to_uppercase(),
-                sets.len(),
-                sets.iter()
-                    .map(|codepoints| codepoints
-                        .iter()
-                        .map(|cp| hex(cp.value()))
-                        .collect::<Vec<String>>()
-                        .join(","))
-                    .map(|s| format!("&[{}],", s.as_str()))
-                    .collect::<Vec<String>>()
-                    .join("")
-            ));
+            let strings: BTreeSet<Vec<u32>> = sets
+                .iter()
+                .map(|codepoints| codepoints.iter().map(|cp| cp.value()).collect())
+                .collect();
+            let sequences = to_sequences(&strings);
+            let expanded: BTreeSet<_> = sequences.iter().flat_map(expand).collect();
+            assert!(
+                expanded == strings,
+                "{name}: the sequences must describe exactly the property's strings"
+            );
+
+            let start = table_len;
+            writeln!(table, "// {name}").unwrap();
+            for (first, last, ends) in sequences.iter().flat_map(sequence_ranges) {
+                let (first, last) = (hex(first), hex(last));
+                writeln!(table, "sqr({first}, {last}, Ends::{ends}),").unwrap();
+                table_len += 1;
+            }
 
             property_enum.new_variant(name_enum);
-
-            as_ranges_fn_match_block.line(format!("{} => &[{}],", name_enum, name.to_uppercase()));
-
+            as_ranges_fn_match_block.line(format!(
+                "{name_enum} => &EMOJI_SEQUENCES[{start}..{table_len}],"
+            ));
             property_from_str_fn_match_block.line(format!("\"{}\" => Some({}),", name, name_enum));
         }
 
-        // RGI_Emoji has no table of its own: it is the union of its parts.
-        for part in RGI_EMOJI_PARTS {
-            assert!(
-                property_sets.iter().any(|(name, _, _)| name == part),
-                "{part} is missing from the emoji data"
-            );
-        }
-        property_enum.new_variant("RGIEmoji");
-        as_ranges_fn_match_block.line(format!(
-            "RGIEmoji => &[{}],",
-            RGI_EMOJI_PARTS.map(str::to_uppercase).join(", ")
+        self.scope.raw(
+            "/// Shorthand for `SequenceRange::new`.\n\
+            const fn sqr(first: u32, last: u32, ends: Ends) -> SequenceRange {\n\
+                SequenceRange::new(first, last, ends)\n\
+            }",
+        );
+        self.scope.raw(format!(
+            "static EMOJI_SEQUENCES: [SequenceRange; {table_len}] = [\n{table}];"
         ));
+
+        property_enum.new_variant("RGIEmoji");
+        as_ranges_fn_match_block.line("RGIEmoji => &EMOJI_SEQUENCES,");
         property_from_str_fn_match_block.line("\"RGI_Emoji\" => Some(RGIEmoji),");
 
         as_ranges_fn.push_block(as_ranges_fn_match_block);
@@ -140,5 +255,49 @@ impl GenUnicode {
         self.scope.push_enum(property_enum);
         self.scope.push_fn(as_ranges_fn);
         self.scope.push_fn(property_from_str_fn);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn code_points(s: &str) -> Vec<u32> {
+        s.chars().map(u32::from).collect()
+    }
+
+    // Each string in an expected pattern lists the choices at one position.
+    // For example, &["ab", "xy"] represents [ab][xy].
+    #[track_caller]
+    fn check_sequences(input: &[&str], expected: &[&[&str]]) {
+        let strings: BTreeSet<Vec<u32>> = input.iter().map(|s| code_points(s)).collect();
+        let sequences = to_sequences(&strings);
+        let patterns: BTreeSet<Sequence> = expected
+            .iter()
+            .map(|pattern| pattern.iter().map(|s| code_points(s)).collect())
+            .collect();
+        assert_eq!(sequences, patterns);
+        assert_eq!(
+            sequences
+                .iter()
+                .flat_map(expand)
+                .collect::<BTreeSet<Vec<u32>>>(),
+            strings
+        );
+    }
+
+    #[test]
+    fn test_to_sequences() {
+        check_sequences(
+            &["abc", "abd", "aec", "aed", "xbc", "xbd", "xec", "xed"],
+            &[&["ax", "be", "cd"]],
+        );
+        check_sequences(&["ax", "ay", "bx"], &[&["a", "xy"], &["b", "x"]]);
+        check_sequences(
+            &["abc", "aec", "xbc"],
+            &[&["a", "be", "c"], &["x", "b", "c"]],
+        );
+        check_sequences(&["", "a", "b", "ax", "bx"], &[&[], &["ab"], &["ab", "x"]]);
+        check_sequences(&[], &[]);
     }
 }
