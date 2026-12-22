@@ -16,9 +16,10 @@ mod string_properties;
 
 // Should match unicode.rs.
 const CODE_POINT_BITS: u32 = 20;
-const LENGTH_BITS: u32 = 32 - CODE_POINT_BITS;
+const CLIENT_BITS: u32 = 4;
+const LENGTH_BITS: u32 = 32 - CODE_POINT_BITS - CLIENT_BITS;
 
-// The longest block a FoldRange holds. Its length is stored minus 1, so 12 bits hold up to 4096.
+// The longest block a FoldRange holds. Its length is stored minus 1, so 8 bits hold up to 256.
 const MAX_LENGTH: u32 = 1 << LENGTH_BITS;
 
 const UCD_PATH: &str = "/tmp/ucd-17.0.0";
