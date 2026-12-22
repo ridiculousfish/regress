@@ -361,7 +361,8 @@ pub fn add_icase_code_points(mut input: CodePointSet, unicode: bool) -> CodePoin
 
 pub(crate) enum PropertyEscapeKind {
     CharacterClass(&'static [Interval]),
-    StringSet(&'static [&'static [u32]]),
+    /// The strings of a property, as tables whose union is the property.
+    StringSet(&'static [&'static [&'static [u32]]]),
 }
 
 #[derive(Debug, Copy, Clone)]

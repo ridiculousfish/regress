@@ -1366,7 +1366,7 @@ where
                                 )))
                             }
                             PropertyEscapeKind::StringSet(strings) => {
-                                Ok(ClassStringDisjunction(ClassSetAlternativeStrings(strings.iter().map(|s| Box::from(*s)).collect()), true))
+                                Ok(ClassStringDisjunction(ClassSetAlternativeStrings(strings.iter().copied().flatten().map(|s| Box::from(*s)).collect()), true))
                             }
                         }
                     }
@@ -1752,7 +1752,12 @@ where
                     PropertyEscapeKind::StringSet(_) if negate => error("Invalid character escape"),
                     // Longest first, as in a class.
                     PropertyEscapeKind::StringSet(strings) => Ok(ClassSetAlternativeStrings(
-                        strings.iter().map(|s| Box::from(*s)).collect(),
+                        strings
+                            .iter()
+                            .copied()
+                            .flatten()
+                            .map(|s| Box::from(*s))
+                            .collect(),
                     )
                     .into_node(self.flags.icase)),
                 }

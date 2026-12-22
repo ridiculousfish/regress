@@ -10,6 +10,16 @@ use ucd_parse::{Codepoint, CodepointRange};
 const UCD_PATH_EMOJI_SEQUENCES: &str = "/emoji-sequences.txt";
 const UCD_PATH_EMOJI_ZWJ_SEQUENCES: &str = "/emoji-zwj-sequences.txt";
 
+/// The properties whose union is RGI_Emoji.
+const RGI_EMOJI_PARTS: [&str; 6] = [
+    "Basic_Emoji",
+    "Emoji_Keycap_Sequence",
+    "RGI_Emoji_Flag_Sequence",
+    "RGI_Emoji_Modifier_Sequence",
+    "RGI_Emoji_Tag_Sequence",
+    "RGI_Emoji_ZWJ_Sequence",
+];
+
 fn parse_file(path: &str, properties: &mut HashMap<String, Vec<Vec<Codepoint>>>) {
     let file = File::open(path).unwrap();
     for line in io::BufReader::new(file).lines() {
@@ -62,28 +72,6 @@ impl GenUnicode {
         }
         property_sets.sort_by(|(name_a, _, _), (name_b, _, _)| name_a.cmp(name_b));
 
-        let mut rgi_emoji_sets = Vec::new();
-        for (name, _, sets) in &property_sets {
-            if [
-                "Basic_Emoji",
-                "Emoji_Keycap_Sequence",
-                "RGI_Emoji_Flag_Sequence",
-                "RGI_Emoji_Tag_Sequence",
-                "RGI_Emoji_Modifier_Sequence",
-                "RGI_Emoji_ZWJ_Sequence",
-            ]
-            .contains(&name.as_str())
-            {
-                rgi_emoji_sets.extend(sets.clone());
-            }
-        }
-
-        property_sets.push((
-            "RGI_Emoji".to_string(),
-            "RGIEmoji".to_string(),
-            rgi_emoji_sets,
-        ));
-
         let mut property_enum = Enum::new("UnicodeStringProperty");
         property_enum
             .vis("pub")
@@ -95,7 +83,8 @@ impl GenUnicode {
         as_ranges_fn
             .vis("pub(crate)")
             .arg("value", "&UnicodeStringProperty")
-            .ret("&'static [&'static [u32]]")
+            .ret("&'static [&'static [&'static [u32]]]")
+            .doc("Return the strings of a property, as a list of tables to be concatenated.")
             .line("use UnicodeStringProperty::*;");
         let mut as_ranges_fn_match_block = Block::new("match value");
 
@@ -109,7 +98,7 @@ impl GenUnicode {
 
         for (name, name_enum, sets) in &property_sets {
             self.scope.raw(format!(
-                "static {}: &[&[u32]; {}] = &[{}];",
+                "const {}: &[&[u32]; {}] = &[{}];",
                 name.to_uppercase(),
                 sets.len(),
                 sets.iter()
@@ -123,26 +112,26 @@ impl GenUnicode {
                     .join("")
             ));
 
-            self.scope
-                .new_fn(format!("{}_sets", name.to_lowercase()))
-                .vis("pub(crate)")
-                .ret("&'static [&'static [u32]]")
-                .line(format!("{}.as_slice()", name.to_uppercase()))
-                .doc(format!(
-                    "Return the code point ranges of the '{}' Unicode property.",
-                    name
-                ));
-
             property_enum.new_variant(name_enum);
 
-            as_ranges_fn_match_block.line(format!(
-                "{} => {}_sets(),",
-                &name_enum,
-                name.to_lowercase()
-            ));
+            as_ranges_fn_match_block.line(format!("{} => &[{}],", name_enum, name.to_uppercase()));
 
             property_from_str_fn_match_block.line(format!("\"{}\" => Some({}),", name, name_enum));
         }
+
+        // RGI_Emoji has no table of its own: it is the union of its parts.
+        for part in RGI_EMOJI_PARTS {
+            assert!(
+                property_sets.iter().any(|(name, _, _)| name == part),
+                "{part} is missing from the emoji data"
+            );
+        }
+        property_enum.new_variant("RGIEmoji");
+        as_ranges_fn_match_block.line(format!(
+            "RGIEmoji => &[{}],",
+            RGI_EMOJI_PARTS.map(str::to_uppercase).join(", ")
+        ));
+        property_from_str_fn_match_block.line("\"RGI_Emoji\" => Some(RGIEmoji),");
 
         as_ranges_fn.push_block(as_ranges_fn_match_block);
         property_from_str_fn_match_block.line("_ => None,");
