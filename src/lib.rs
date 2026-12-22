@@ -182,6 +182,7 @@ mod optimizer;
 mod parse;
 mod position;
 mod scm;
+mod sequences;
 mod startpredicate;
 mod types;
 mod unicode;
