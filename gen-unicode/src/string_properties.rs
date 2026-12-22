@@ -206,6 +206,42 @@ impl GenUnicode {
             .push_block(match_block);
         self.scope.push_fn(sequences_fn);
     }
+
+    pub(crate) fn generate_string_properties_tests(&mut self) {
+        for (name, strings) in parse_properties() {
+            let test_name = format!("unicode_property_of_strings_{}", name.to_lowercase());
+            self.scope_tests
+                .new_fn(&test_name)
+                .attr("test")
+                .line(format!("test_with_configs({test_name}_tc)"));
+
+            let literals: Vec<String> = strings
+                .iter()
+                .map(|string| {
+                    let escapes: String =
+                        string.iter().map(|cp| format!("\\u{{{cp:X}}}")).collect();
+                    format!("\"{escapes}\"")
+                })
+                .collect();
+            let f = self.scope_tests.new_fn(format!("{test_name}_tc"));
+            f.arg("tc", "TestConfig");
+            f.line(format!(
+                "static STRINGS: [&str; {}] = [{}];",
+                literals.len(),
+                literals.join(", ")
+            ));
+            f.line(format!(
+                "let regex = tc.compilef(r\"^\\p{{{name}}}$\", \"v\");"
+            ));
+            let mut string_loop = Block::new("for string in STRINGS");
+            string_loop.line("regex.test_succeeds(string);");
+            f.push_block(string_loop);
+            // RGI_Emoji is the union of the properties, so a few strings of each suffice.
+            f.line("let rgi_emoji = tc.compilef(r\"^\\p{RGI_Emoji}$\", \"v\");");
+            f.line("rgi_emoji.test_succeeds(STRINGS[0]);");
+            f.line("rgi_emoji.test_succeeds(STRINGS[STRINGS.len() - 1]);");
+        }
+    }
 }
 
 #[cfg(test)]

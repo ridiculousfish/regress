@@ -113,6 +113,7 @@ fn main() {
 
     r#gen.generate_binary_properties_tests();
     r#gen.generate_general_category_tests();
+    r#gen.generate_string_properties_tests();
 
     file_unicode_tables
         .write_all(r#gen.scope.to_string().as_bytes())
