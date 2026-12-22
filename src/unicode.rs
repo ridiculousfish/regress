@@ -4,7 +4,7 @@ use crate::unicodetables::{
     FOLDS, LEGACY_CANONICALIZE, binary_property_ranges, general_category_property_value_ranges,
     script_extensions_value_ranges, script_value_ranges, string_property_sequences,
     unicode_property_binary_from_str, unicode_property_value_general_category_from_str,
-    unicode_property_value_script_from_str, unicode_string_property_from_str,
+    unicode_property_value_script_from_str,
 };
 use crate::util::SliceHelp;
 #[cfg(not(feature = "std"))]
@@ -414,10 +414,8 @@ pub(crate) fn unicode_property_from_str(
                     &value,
                 )));
             }
-            if unicode_sets && let Some(value) = unicode_string_property_from_str(s) {
-                return Some(PropertyEscapeKind::StringSet(sequences::strings(
-                    string_property_sequences(&value),
-                )));
+            if unicode_sets && let Some(table) = string_property_sequences(s) {
+                return Some(PropertyEscapeKind::StringSet(sequences::strings(table)));
             }
             Some(PropertyEscapeKind::CharacterClass(
                 general_category_property_value_ranges(

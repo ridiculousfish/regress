@@ -26824,41 +26824,16 @@ static EMOJI_SEQUENCES: [SequenceRange; 1103] = [
     sqr(0x1F3FB, 0x1F3FE, Ends::Sequence),
 ];
 
-#[derive(Debug, Clone, Copy)]
-pub enum UnicodeStringProperty {
-    BasicEmoji,
-    EmojiKeycapSequence,
-    RGIEmojiFlagSequence,
-    RGIEmojiModifierSequence,
-    RGIEmojiTagSequence,
-    RGIEmojiZWJSequence,
-    RGIEmoji,
-}
-
-/// Return the sequences which describe the strings of a property.
-pub(crate) fn string_property_sequences(value: &UnicodeStringProperty) -> &'static [SequenceRange] {
-    use UnicodeStringProperty::*;
-    match value {
-        BasicEmoji => &EMOJI_SEQUENCES[0..197],
-        EmojiKeycapSequence => &EMOJI_SEQUENCES[197..202],
-        RGIEmojiFlagSequence => &EMOJI_SEQUENCES[202..347],
-        RGIEmojiModifierSequence => &EMOJI_SEQUENCES[347..389],
-        RGIEmojiTagSequence => &EMOJI_SEQUENCES[389..410],
-        RGIEmojiZWJSequence => &EMOJI_SEQUENCES[410..1103],
-        RGIEmoji => &EMOJI_SEQUENCES,
-    }
-}
-
-pub fn unicode_string_property_from_str(s: &str) -> Option<UnicodeStringProperty> {
-    use UnicodeStringProperty::*;
-    match s {
-        "Basic_Emoji" => Some(BasicEmoji),
-        "Emoji_Keycap_Sequence" => Some(EmojiKeycapSequence),
-        "RGI_Emoji_Flag_Sequence" => Some(RGIEmojiFlagSequence),
-        "RGI_Emoji_Modifier_Sequence" => Some(RGIEmojiModifierSequence),
-        "RGI_Emoji_Tag_Sequence" => Some(RGIEmojiTagSequence),
-        "RGI_Emoji_ZWJ_Sequence" => Some(RGIEmojiZWJSequence),
-        "RGI_Emoji" => Some(RGIEmoji),
-        _ => None,
-    }
+/// Return the sequences which describe the strings of the named property.
+pub(crate) fn string_property_sequences(name: &str) -> Option<&'static [SequenceRange]> {
+    Some(match name {
+        "Basic_Emoji" => &EMOJI_SEQUENCES[0..197],
+        "Emoji_Keycap_Sequence" => &EMOJI_SEQUENCES[197..202],
+        "RGI_Emoji_Flag_Sequence" => &EMOJI_SEQUENCES[202..347],
+        "RGI_Emoji_Modifier_Sequence" => &EMOJI_SEQUENCES[347..389],
+        "RGI_Emoji_Tag_Sequence" => &EMOJI_SEQUENCES[389..410],
+        "RGI_Emoji_ZWJ_Sequence" => &EMOJI_SEQUENCES[410..1103],
+        "RGI_Emoji" => &EMOJI_SEQUENCES,
+        _ => return None,
+    })
 }
