@@ -11,6 +11,7 @@ mod binary_properties;
 mod case_folding;
 mod general_category_values;
 mod legacy_canonicalize;
+mod property_map;
 mod scripts;
 mod string_properties;
 
@@ -32,6 +33,10 @@ pub(crate) fn hex(cp: u32) -> String {
 pub(crate) struct GenUnicode {
     pub(crate) scope: Scope,
     pub(crate) scope_tests: Scope,
+    /// Binary properties and general categories.
+    pub(crate) property_intervals: Vec<property_map::Property>,
+    /// Scripts and script extensions.
+    pub(crate) script_intervals: Vec<property_map::Property>,
     pub(crate) case_folds: Vec<CaseFold>,
     pub(crate) property_value_aliases: Vec<PropertyValueAlias>,
     pub(crate) scripts: Vec<Script>,
@@ -50,6 +55,8 @@ fn main() {
     let mut r#gen = GenUnicode {
         scope: Scope::new(),
         scope_tests: Scope::new(),
+        property_intervals: Vec::new(),
+        script_intervals: Vec::new(),
         case_folds: parse(UCD_PATH).expect("could not parse CaseFolding.txt"),
         property_value_aliases: parse(UCD_PATH).expect("could not parse PropertyValueAliases.txt"),
         scripts: parse(UCD_PATH).expect("could not parse Scripts.txt"),
@@ -96,7 +103,9 @@ fn main() {
         .expect("Failed to write to tests file");
 
     r#gen.scope.import("crate::unicode", "FoldRange");
+    r#gen.scope.import("crate::codepointset", "CodePointSet");
     r#gen.scope.import("crate::codepointset", "Interval");
+    r#gen.scope.import("crate::property_map", "PropertyMap");
     r#gen.scope.import("crate::sequences", "Ends");
     r#gen.scope.import("crate::sequences", "SequenceRange");
 
@@ -114,6 +123,11 @@ fn main() {
     r#gen.generate_binary_properties_tests();
     r#gen.generate_general_category_tests();
     r#gen.generate_string_properties_tests();
+
+    let properties = std::mem::take(&mut r#gen.property_intervals);
+    r#gen.write_property_map("PROPERTY_MAP", "property", &properties);
+    let scripts = std::mem::take(&mut r#gen.script_intervals);
+    r#gen.write_property_map("SCRIPT_MAP", "script", &scripts);
 
     file_unicode_tables
         .write_all(r#gen.scope.to_string().as_bytes())
@@ -267,32 +281,6 @@ impl DeltaBlock {
         std::debug_assert!(self.can_append(fp));
         self.folds.push(fp)
     }
-}
-
-/// Format code points
-pub(crate) fn format_interval_table(name: &str, codepoints: &[(u32, u32)]) -> String {
-    // Verify ranges are sorted and non-overlapping
-    for window in codepoints.windows(2) {
-        let (_, prev_end) = window[0];
-        let (next_start, _) = window[1];
-        assert!(
-            prev_end < next_start,
-            "{}: ranges overlap or abut: {:?}",
-            name,
-            window
-        );
-    }
-
-    format!(
-        "const {}: [Interval; {}] = [{}];",
-        name,
-        codepoints.len(),
-        codepoints
-            .iter()
-            .map(|&(first, last)| format!("Interval::new({}, {}),", hex(first), hex(last)))
-            .collect::<Vec<String>>()
-            .join("")
-    )
 }
 
 #[cfg(test)]

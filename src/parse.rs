@@ -2,9 +2,7 @@
 
 use crate::{
     api, charclasses,
-    codepointset::{
-        CODE_POINT_MAX, CodePoint, CodePointSet, CodePointString, Interval, interval_contains,
-    },
+    codepointset::{CODE_POINT_MAX, CodePoint, CodePointSet, CodePointString, Interval},
     insn::MAX_CHAR_SET_LENGTH,
     ir,
     types::{
@@ -12,9 +10,9 @@ use crate::{
         MAX_LOOPS, MAX_NESTING_DEPTH,
     },
     unicode::{
-        self, PropertyEscapeKind, unicode_property_from_str, unicode_property_name_from_str,
+        self, PropertyEscapeKind, is_id_continue, is_id_start, unicode_property_from_str,
+        unicode_property_name_from_str,
     },
-    unicodetables::{id_continue_ranges, id_start_ranges},
     util::to_char_sat,
 };
 use core::{fmt, iter::Peekable, mem};
@@ -1961,7 +1959,7 @@ where
                 }
             }
 
-            if interval_contains(id_start_ranges(), c.into()) || c == '$' || c == '_' {
+            if is_id_start(c) || c == '$' || c == '_' {
                 group_name.push(c);
             } else {
                 self.input = orig_input;
@@ -1990,7 +1988,7 @@ where
                     break;
                 }
 
-                if interval_contains(id_continue_ranges(), c.into()) || c == '$' || c == '_' || c == '\u{200C}' /* <ZWNJ> */ || c == '\u{200D}'
+                if is_id_continue(c) || c == '$' || c == '_' || c == '\u{200C}' /* <ZWNJ> */ || c == '\u{200D}'
                 /* <ZWJ> */
                 {
                     group_name.push(c);

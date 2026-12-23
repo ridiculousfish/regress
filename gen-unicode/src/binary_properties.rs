@@ -1,22 +1,16 @@
-use crate::{GenUnicode, codepoints_to_range, format_interval_table, merge_sorted_ranges};
+use crate::{GenUnicode, codepoints_to_range, merge_sorted_ranges};
 use codegen::{Block, Enum, Function};
+use std::collections::HashMap;
 
 impl GenUnicode {
     pub(crate) fn generate_binary_properties(&mut self) {
         let mut property_enum = Enum::new("UnicodePropertyBinary");
         property_enum
+            .doc("The number of a stored property in PROPERTY_MAP is its enum value.")
             .vis("pub")
             .derive("Debug")
             .derive("Clone")
             .derive("Copy");
-
-        let mut as_ranges_fn = Function::new("binary_property_ranges");
-        as_ranges_fn
-            .vis("pub(crate)")
-            .arg("value", "&UnicodePropertyBinary")
-            .ret("&'static [Interval]")
-            .line("use UnicodePropertyBinary::*;");
-        let mut as_ranges_fn_match_block = Block::new("match value");
 
         let mut property_from_str_fn = Function::new("unicode_property_binary_from_str");
         property_from_str_fn
@@ -25,6 +19,7 @@ impl GenUnicode {
             .vis("pub")
             .line("use UnicodePropertyBinary::*;");
         let mut property_from_str_fn_match_block = Block::new("match s");
+        let mut intervals: HashMap<&str, Vec<(u32, u32)>> = HashMap::new();
 
         for (alias, orig_name, name, ucd_file) in BINARY_PROPERTIES {
             let mut codepoints = ucd_file.chars(orig_name, self);
@@ -32,28 +27,20 @@ impl GenUnicode {
             codepoints.sort();
             merge_sorted_ranges(&mut codepoints);
 
-            self.scope.raw(format_interval_table(
-                &orig_name.to_uppercase(),
-                &codepoints,
-            ));
-
-            self.scope
-                .new_fn(format!("{}_ranges", orig_name.to_lowercase()))
-                .vis("pub(crate)")
-                .ret("&'static [Interval]")
-                .line(format!("&{}", orig_name.to_uppercase()))
-                .doc(format!(
-                    "Return the code point ranges of the '{}' Unicode property.",
-                    orig_name
-                ));
+            // A property's number in the map is its enum discriminant. A
+            // union of other properties keeps its number but is stored in no
+            // class.
+            assert_eq!(self.property_intervals.len(), intervals.len());
+            let stored = if UNIONS.iter().any(|(union, _, _)| union == name) {
+                Vec::new()
+            } else {
+                codepoints.clone()
+            };
+            self.property_intervals
+                .push((orig_name.to_uppercase(), stored));
+            intervals.insert(*name, codepoints);
 
             property_enum.new_variant(*name);
-
-            as_ranges_fn_match_block.line(format!(
-                "{} => {}_ranges(),",
-                name,
-                orig_name.to_lowercase()
-            ));
 
             property_from_str_fn_match_block.line(if alias.is_empty() {
                 format!("\"{}\" => Some({}),", orig_name, name)
@@ -67,71 +54,71 @@ impl GenUnicode {
         property_enum.new_variant("Any");
         property_enum.new_variant("Assigned");
 
-        self.scope
-            .raw("pub(crate) const ASCII: [Interval; 1] = [Interval::new(0x0000, 0x007F)];");
-
-        self.scope
-            .new_fn("ascii_ranges")
-            .vis("pub(crate)")
-            .ret("&'static [Interval]")
-            .line("&ASCII")
-            .doc("Return the code point ranges of the 'ASCII' Unicode property.");
-
-        self.scope
-            .raw("pub(crate) const ANY: [Interval; 1] = [Interval::new(0x0000, 0x10FFFF)];");
-
-        self.scope
-            .new_fn("any_ranges")
-            .vis("pub(crate)")
-            .ret("&'static [Interval]")
-            .line("&ANY")
-            .doc("Return the code point ranges of the 'ANY' Unicode property.");
-
-        let mut unassigned_codepoints = Vec::new();
-        for row in &self.derived_general_category {
-            if row.general_category == "Cn" {
-                unassigned_codepoints.push(codepoints_to_range(&row.codepoints));
-            }
-        }
-        unassigned_codepoints.sort();
-        merge_sorted_ranges(&mut unassigned_codepoints);
-        let mut assigned_codepoints = Vec::new();
-        let mut start = 0;
-        for iv in unassigned_codepoints {
-            if start < iv.0 {
-                assigned_codepoints.push((start, iv.0 - 1))
-            }
-            start = iv.1 + 1;
-        }
-        if start <= 0x10FFFF {
-            assigned_codepoints.push((start, 0x10FFFF))
-        }
-
-        self.scope
-            .raw(format_interval_table("ASSIGNED", &assigned_codepoints));
-
-        self.scope
-            .new_fn("assigned_ranges")
-            .vis("pub(crate)")
-            .ret("&'static [Interval]")
-            .line("&ASSIGNED")
-            .doc("Return the code point ranges of the 'ANY' Unicode property.");
-
-        as_ranges_fn_match_block.line("Ascii => ascii_ranges(),");
-        as_ranges_fn_match_block.line("Any => any_ranges(),");
-        as_ranges_fn_match_block.line("Assigned => assigned_ranges(),");
-
         property_from_str_fn_match_block.line("\"ASCII\" => Some(Ascii),");
         property_from_str_fn_match_block.line("\"Any\" => Some(Any),");
         property_from_str_fn_match_block.line("\"Assigned\" => Some(Assigned),");
 
-        as_ranges_fn.push_block(as_ranges_fn_match_block);
+        let mut code_points_fn = Function::new("binary_property_code_points");
+        code_points_fn
+            .doc(
+                "Return the code points which have a binary property, such as `\\p{Alphabetic}`.\n\
+                \n\
+                Most properties are decoded from PROPERTY_MAP. The rest are computed: some\n\
+                are unions of other properties, and Ascii, Any and Assigned are special sets\n\
+                from outside the Unicode data files.",
+            )
+            .vis("pub(crate)")
+            .arg("value", "UnicodePropertyBinary")
+            .ret("CodePointSet")
+            .line("use UnicodePropertyBinary::*;")
+            .line("use UnicodePropertyValueGeneralCategory::*;");
+        let mut match_block = Block::new("match value");
+
+        for (name, binary_members, gc_members) in UNIONS {
+            // Check the union against the published property.
+            let mut union = Vec::new();
+            for member in *binary_members {
+                union.extend(&intervals[member]);
+            }
+            for row in &self.derived_general_category {
+                if gc_members.iter().any(|(gc, _)| row.general_category == *gc) {
+                    union.push(codepoints_to_range(&row.codepoints));
+                }
+            }
+            union.sort();
+            merge_sorted_ranges(&mut union);
+            assert_eq!(union, intervals[name], "{name} is no longer this union");
+
+            let members = binary_members
+                .iter()
+                .map(|member| format!("binary_property_code_points({member})"))
+                .chain(gc_members.iter().map(|(_, member)| {
+                    format!("general_category_property_value_code_points({member})")
+                }));
+            let mut arm = Block::new(format!("{name} =>"));
+            for (index, member) in members.enumerate() {
+                if index == 0 {
+                    arm.line(format!("let mut set = {member};"));
+                } else {
+                    arm.line(format!("set.add_set({member});"));
+                }
+            }
+            arm.line("set");
+            match_block.push_block(arm);
+        }
+
+        match_block
+            .line("Ascii => CodePointSet::from_sorted_disjoint_intervals([Interval::new(0x00, 0x7F)].into()),")
+            .line("Any => CodePointSet::from_sorted_disjoint_intervals([Interval::new(0x00, 0x10FFFF)].into()),")
+            .line("Assigned => general_category_property_value_code_points(Unassigned).inverted(),")
+            .line("_ => PROPERTY_MAP.code_points(value as u16),");
+        code_points_fn.push_block(match_block);
 
         property_from_str_fn_match_block.line("_ => None,");
         property_from_str_fn.push_block(property_from_str_fn_match_block);
 
         self.scope
-            .push_fn(as_ranges_fn)
+            .push_fn(code_points_fn)
             .push_enum(property_enum)
             .push_fn(property_from_str_fn);
     }
@@ -247,6 +234,27 @@ impl UCDFile {
         codepoints
     }
 }
+
+/// Properties which Unicode defines as unions of other properties: the enum
+/// name, the binary properties, and the general categories as alias and enum
+/// name.
+#[allow(clippy::type_complexity)]
+const UNIONS: &[(&str, &[&str], &[(&str, &str)])] = &[
+    (
+        "Cased",
+        &["Lowercase", "Uppercase"],
+        &[("Lt", "TitlecaseLetter")],
+    ),
+    (
+        "ChangesWhenCasemapped",
+        &[
+            "ChangesWhenLowercased",
+            "ChangesWhenTitlecased",
+            "ChangesWhenUppercased",
+        ],
+        &[],
+    ),
+];
 
 // Structure: (Alias, Name, CamelCaseName, UCDFileName)
 const BINARY_PROPERTIES: &[(&str, &str, &str, UCDFile); 50] = &[

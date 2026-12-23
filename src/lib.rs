@@ -181,6 +181,7 @@ mod matchers;
 mod optimizer;
 mod parse;
 mod position;
+mod property_map;
 mod scm;
 mod sequences;
 mod startpredicate;

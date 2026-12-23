@@ -1,10 +1,10 @@
 use crate::codepointset::{CodePointSet, CodePointString, Interval};
 use crate::sequences;
 use crate::unicodetables::{
-    FOLDS, LEGACY_CANONICALIZE, binary_property_ranges, general_category_property_value_ranges,
-    script_extensions_value_ranges, script_value_ranges, string_property_sequences,
-    unicode_property_binary_from_str, unicode_property_value_general_category_from_str,
-    unicode_property_value_script_from_str,
+    FOLDS, LEGACY_CANONICALIZE, PROPERTY_MAP, UnicodePropertyBinary, binary_property_code_points,
+    general_category_property_value_code_points, script_extensions_value_code_points,
+    script_value_code_points, string_property_sequences, unicode_property_binary_from_str,
+    unicode_property_value_general_category_from_str, unicode_property_value_script_from_str,
 };
 use crate::util::SliceHelp;
 #[cfg(not(feature = "std"))]
@@ -396,31 +396,47 @@ pub(crate) fn unicode_property_from_str(
     name: Option<UnicodePropertyName>,
     unicode_sets: bool,
 ) -> Option<PropertyEscapeKind> {
-    let intervals = match name {
-        Some(UnicodePropertyName::GeneralCategory) => general_category_property_value_ranges(
-            &unicode_property_value_general_category_from_str(s)?,
+    let code_points = match name {
+        Some(UnicodePropertyName::GeneralCategory) => general_category_property_value_code_points(
+            unicode_property_value_general_category_from_str(s)?,
         ),
         Some(UnicodePropertyName::Script) => {
-            script_value_ranges(&unicode_property_value_script_from_str(s)?)
+            script_value_code_points(unicode_property_value_script_from_str(s)?)
         }
         Some(UnicodePropertyName::ScriptExtensions) => {
-            script_extensions_value_ranges(&unicode_property_value_script_from_str(s)?)
+            script_extensions_value_code_points(unicode_property_value_script_from_str(s)?)
         }
         None => {
             if let Some(value) = unicode_property_binary_from_str(s) {
-                binary_property_ranges(&value)
+                binary_property_code_points(value)
             } else if unicode_sets && let Some(table) = string_property_sequences(s) {
                 return Some(PropertyEscapeKind::StringSet(sequences::strings(table)));
             } else {
-                general_category_property_value_ranges(
-                    &unicode_property_value_general_category_from_str(s)?,
+                general_category_property_value_code_points(
+                    unicode_property_value_general_category_from_str(s)?,
                 )
             }
         }
     };
-    Some(PropertyEscapeKind::CharacterClass(
-        CodePointSet::from_sorted_disjoint_intervals(intervals.to_vec()),
-    ))
+    Some(PropertyEscapeKind::CharacterClass(code_points))
+}
+
+/// Return whether `c` has the ID_Start property.
+pub(crate) fn is_id_start(c: char) -> bool {
+    if c.is_ascii() {
+        c.is_ascii_alphabetic()
+    } else {
+        PROPERTY_MAP.contains(UnicodePropertyBinary::IDStart as u16, c.into())
+    }
+}
+
+/// Return whether `c` has the ID_Continue property.
+pub(crate) fn is_id_continue(c: char) -> bool {
+    if c.is_ascii() {
+        c.is_ascii_alphanumeric() || c == '_'
+    } else {
+        PROPERTY_MAP.contains(UnicodePropertyBinary::IDContinue as u16, c.into())
+    }
 }
 
 #[cfg(test)]

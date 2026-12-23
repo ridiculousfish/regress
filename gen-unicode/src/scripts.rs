@@ -1,7 +1,4 @@
-use crate::{
-    GenUnicode, codepoints_to_range, format_interval_table, hex, merge_sorted_ranges,
-    remove_codepoints,
-};
+use crate::{GenUnicode, codepoints_to_range, hex, merge_sorted_ranges, remove_codepoints};
 use codegen::{Block, Enum, Function};
 
 struct Script {
@@ -126,26 +123,14 @@ impl GenUnicode {
 
         let mut property_enum = Enum::new("UnicodePropertyValueScript");
         property_enum
+            .doc(
+                "The number of a script in SCRIPT_MAP is twice its enum value.\n\
+                 The number of its script extensions is one more than that.",
+            )
             .vis("pub")
             .derive("Debug")
             .derive("Clone")
             .derive("Copy");
-
-        let mut as_ranges_fn_sc = Function::new("script_value_ranges");
-        as_ranges_fn_sc
-            .vis("pub(crate)")
-            .arg("value", "&UnicodePropertyValueScript")
-            .ret("&'static [Interval]")
-            .line("use UnicodePropertyValueScript::*;");
-        let mut as_ranges_fn_sc_match_block = Block::new("match value");
-
-        let mut as_ranges_fn_scx = Function::new("script_extensions_value_ranges");
-        as_ranges_fn_scx
-            .vis("pub(crate)")
-            .arg("value", "&UnicodePropertyValueScript")
-            .ret("&'static [Interval]")
-            .line("use UnicodePropertyValueScript::*;");
-        let mut as_ranges_fn_scx_match_block = Block::new("match value");
 
         let mut property_from_str_fn = Function::new("unicode_property_value_script_from_str");
         property_from_str_fn
@@ -155,6 +140,8 @@ impl GenUnicode {
             .line("use UnicodePropertyValueScript::*;");
         let mut property_from_str_fn_match_block = Block::new("match s");
 
+        // Each script has two numbers in the map: twice its enum discriminant
+        // for Script, and the next one for Script_Extensions.
         for script in &scripts {
             property_enum.new_variant(&script.enum_name);
 
@@ -169,67 +156,46 @@ impl GenUnicode {
                 script.enum_name,
             ));
 
-            self.scope.raw(format_interval_table(
-                &script.codepoints_sc_name,
-                &script.codepoints_sc,
+            self.script_intervals.push((
+                script.codepoints_sc_name.clone(),
+                script.codepoints_sc.clone(),
             ));
 
-            as_ranges_fn_sc_match_block.line(format!(
-                "{} => &{},",
-                script.enum_name, script.codepoints_sc_name
-            ));
-
-            if script.codepoints_scx.is_empty() {
-                as_ranges_fn_scx_match_block.line(format!(
-                    "{} => &{},",
-                    script.enum_name, script.codepoints_sc_name
-                ));
-
-                continue;
-            }
-
-            if script
+            let is_common_or_inherited = script
                 .names
                 .iter()
-                .any(|name| ["Common", "Inherited"].contains(&name.as_str()))
-            {
-                self.scope.raw(format_interval_table(
-                    &script.codepoints_scx_name,
-                    &script.codepoints_scx,
-                ));
-
-                as_ranges_fn_scx_match_block.line(format!(
-                    "{} => &{},",
-                    script.enum_name, script.codepoints_scx_name
-                ));
-            } else {
-                let mut codepoints = script.codepoints_sc.clone();
-                codepoints.extend(&script.codepoints_scx);
+                .any(|name| ["Common", "Inherited"].contains(&name.as_str()));
+            let mut codepoints = script.codepoints_scx.clone();
+            if !is_common_or_inherited || codepoints.is_empty() {
+                codepoints.extend(&script.codepoints_sc);
                 codepoints.sort();
                 merge_sorted_ranges(&mut codepoints);
-
-                self.scope.raw(format_interval_table(
-                    &script.codepoints_scx_name,
-                    &codepoints,
-                ));
-
-                as_ranges_fn_scx_match_block.line(format!(
-                    "{} => &{},",
-                    script.enum_name, script.codepoints_scx_name
-                ));
             }
+            self.script_intervals
+                .push((script.codepoints_scx_name.clone(), codepoints));
         }
+
+        let mut code_points_fn_sc = Function::new("script_value_code_points");
+        code_points_fn_sc
+            .vis("pub(crate)")
+            .arg("value", "UnicodePropertyValueScript")
+            .ret("CodePointSet")
+            .line("SCRIPT_MAP.code_points(2 * (value as u16))");
+
+        let mut code_points_fn_scx = Function::new("script_extensions_value_code_points");
+        code_points_fn_scx
+            .vis("pub(crate)")
+            .arg("value", "UnicodePropertyValueScript")
+            .ret("CodePointSet")
+            .line("SCRIPT_MAP.code_points(2 * (value as u16) + 1)");
 
         property_from_str_fn_match_block.line("_ => None,");
         property_from_str_fn.push_block(property_from_str_fn_match_block);
 
-        as_ranges_fn_sc.push_block(as_ranges_fn_sc_match_block);
-        as_ranges_fn_scx.push_block(as_ranges_fn_scx_match_block);
-
         self.scope.push_enum(property_enum);
         self.scope.push_fn(property_from_str_fn);
-        self.scope.push_fn(as_ranges_fn_sc);
-        self.scope.push_fn(as_ranges_fn_scx);
+        self.scope.push_fn(code_points_fn_sc);
+        self.scope.push_fn(code_points_fn_scx);
 
         self.generate_scripts_tests(&scripts);
     }

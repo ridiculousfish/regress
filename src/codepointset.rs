@@ -161,6 +161,22 @@ impl CodePointSet {
         res
     }
 
+    /// Construct from sorted, disjoint intervals, merging those that abut.
+    pub(crate) fn from_sorted_intervals(ivs: impl IntoIterator<Item = Interval>) -> Self {
+        let mut result: Vec<Interval> = Vec::new();
+        // The first code point after the previous interval.
+        let mut next = 0;
+        for iv in ivs {
+            debug_assert!(next <= iv.first, "Intervals must be sorted and disjoint");
+            next = iv.last + 1;
+            match result.last_mut() {
+                Some(prev) if prev.mergeable(iv) => prev.last = iv.last,
+                _ => result.push(iv),
+            }
+        }
+        Self::from_sorted_disjoint_intervals(result)
+    }
+
     /// Add an interval of code points to the set.
     pub fn add(&mut self, new_iv: Interval) {
         // Find the mergeable subarray, that is, the range of intervals that intersect
@@ -220,6 +236,7 @@ impl CodePointSet {
     }
 
     /// Add another code point set.
+    #[inline(never)]
     pub fn add_set(&mut self, mut rhs: CodePointSet) {
         // Prefer to add to the set with more intervals.
         if self.ivs.len() < rhs.ivs.len() {
@@ -339,6 +356,37 @@ mod tests {
 
     fn iv(first: u32, last: u32) -> Interval {
         Interval { first, last }
+    }
+
+    #[test]
+    fn test_from_sorted_intervals() {
+        let set = CodePointSet::from_sorted_intervals([
+            iv(0, 3),
+            iv(4, 9), // abuts
+            iv(11, 20),
+            iv(21, 21), // abuts
+            iv(22, 25), // abuts
+            iv(27, CODE_POINT_MAX),
+        ]);
+        assert_eq!(
+            set.intervals(),
+            [iv(0, 9), iv(11, 25), iv(27, CODE_POINT_MAX)]
+        );
+        assert!(CodePointSet::from_sorted_intervals([]).is_empty());
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "sorted and disjoint")]
+    fn test_from_sorted_intervals_rejects_overlap() {
+        CodePointSet::from_sorted_intervals([iv(1, 5), iv(5, 6)]);
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "sorted and disjoint")]
+    fn test_from_sorted_intervals_rejects_unsorted() {
+        CodePointSet::from_sorted_intervals([iv(4, 6), iv(1, 2)]);
     }
 
     #[test]
