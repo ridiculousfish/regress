@@ -12,7 +12,7 @@ use crate::{
     unicode::{
         self, PropertyEscapeKind, unicode_property_from_str, unicode_property_name_from_str,
     },
-    unicodetables::{id_continue_ranges, id_start_ranges},
+    unicodetables::{id_continue_ranges, id_start_ranges, string_property_sets},
     util::to_char_sat,
 };
 use core::{fmt, iter::Peekable, mem};
@@ -1365,8 +1365,8 @@ where
                                     intervals.to_vec(),
                                 )))
                             }
-                            PropertyEscapeKind::StringSet(strings) => {
-                                Ok(ClassStringDisjunction(ClassSetAlternativeStrings(strings.iter().map(|s| Box::from(*s)).collect()), true))
+                            PropertyEscapeKind::StringSet(prop) => {
+                                Ok(ClassStringDisjunction(ClassSetAlternativeStrings(string_property_sets(&prop)), true))
                             }
                         }
                     }
@@ -1750,8 +1750,8 @@ where
                         }
                     }
                     PropertyEscapeKind::StringSet(_) if negate => error("Invalid character escape"),
-                    PropertyEscapeKind::StringSet(strings) => Ok(ir::Node::StringSet {
-                        alternatives: strings.iter().map(|s| Box::from(*s)).collect(),
+                    PropertyEscapeKind::StringSet(prop) => Ok(ir::Node::StringSet {
+                        alternatives: string_property_sets(&prop),
                         icase: self.flags.icase,
                     }),
                 }

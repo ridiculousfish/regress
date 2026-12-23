@@ -1,14 +1,16 @@
 use crate::codepointset::{CodePointSet, Interval};
 use crate::unicodetables::{
-    FOLDS, LEGACY_CANONICALIZE, binary_property_ranges, general_category_property_value_ranges,
-    script_extensions_value_ranges, script_value_ranges, string_property_sets,
+    FOLDS, LEGACY_CANONICALIZE, UnicodeStringProperty, binary_property_ranges,
+    general_category_property_value_ranges, script_extensions_value_ranges, script_value_ranges,
     unicode_property_binary_from_str, unicode_property_value_general_category_from_str,
     unicode_property_value_script_from_str, unicode_string_property_from_str,
 };
 use crate::util::SliceHelp;
 #[cfg(not(feature = "std"))]
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec::Vec};
 use core::cmp::Ordering;
+#[cfg(feature = "std")]
+use std::{boxed::Box, vec::Vec};
 
 // CodePointRange packs a code point and a length together into a u32.
 // We currently do not need to store any information about code points in plane 16 (U+100000),
@@ -359,9 +361,38 @@ pub fn add_icase_code_points(mut input: CodePointSet, unicode: bool) -> CodePoin
     input
 }
 
+pub(crate) fn read_varint(bytes: &[u8], pos: &mut usize) -> u32 {
+    let mut val = 0u32;
+    let mut shift = 0u32;
+    loop {
+        let b = bytes[*pos];
+        *pos += 1;
+        val |= u32::from(b & 0x7f) << shift;
+        if b & 0x80 == 0 {
+            return val;
+        }
+        shift += 7;
+    }
+}
+
+pub(crate) fn decode_string_sets(bytes: &[u8]) -> Vec<Box<[u32]>> {
+    let mut out = Vec::new();
+    let mut pos = 0;
+    while pos < bytes.len() {
+        let len = bytes[pos] as usize;
+        pos += 1;
+        let mut seq = Vec::with_capacity(len);
+        for _ in 0..len {
+            seq.push(read_varint(bytes, &mut pos));
+        }
+        out.push(seq.into_boxed_slice());
+    }
+    out
+}
+
 pub(crate) enum PropertyEscapeKind {
     CharacterClass(&'static [Interval]),
-    StringSet(&'static [&'static [u32]]),
+    StringSet(UnicodeStringProperty),
 }
 
 #[derive(Debug, Copy, Clone)]
@@ -406,7 +437,7 @@ pub(crate) fn unicode_property_from_str(
                 )));
             }
             if unicode_sets && let Some(value) = unicode_string_property_from_str(s) {
-                return Some(PropertyEscapeKind::StringSet(string_property_sets(&value)));
+                return Some(PropertyEscapeKind::StringSet(value));
             }
             Some(PropertyEscapeKind::CharacterClass(
                 general_category_property_value_ranges(
@@ -656,5 +687,43 @@ mod tests {
                 from = last;
             }
         }
+    }
+
+    fn encode_varint(buf: &mut Vec<u8>, mut val: u32) {
+        while val >= 0x80 {
+            buf.push((val as u8 & 0x7f) | 0x80);
+            val >>= 7;
+        }
+        buf.push(val as u8);
+    }
+
+    #[test]
+    fn test_varint_roundtrip() {
+        let values = [0, 1, 0x7f, 0x80, 0x3fff, 0x4000, 0x10ffff];
+        let mut buf = Vec::new();
+        for &v in &values {
+            encode_varint(&mut buf, v);
+        }
+        let mut pos = 0;
+        for &expected in &values {
+            assert_eq!(read_varint(&buf, &mut pos), expected);
+        }
+        assert_eq!(pos, buf.len());
+    }
+
+    #[test]
+    fn test_decode_string_sets() {
+        let sets: &[&[u32]] = &[&[0x23, 0xfe0f, 0x20e3], &[0x1f468, 0x200d, 0x1f469]];
+        let mut buf = Vec::new();
+        for seq in sets {
+            buf.push(seq.len() as u8);
+            for &cp in *seq {
+                encode_varint(&mut buf, cp);
+            }
+        }
+        let decoded = decode_string_sets(&buf);
+        assert_eq!(decoded.len(), 2);
+        assert_eq!(&*decoded[0], sets[0]);
+        assert_eq!(&*decoded[1], sets[1]);
     }
 }
