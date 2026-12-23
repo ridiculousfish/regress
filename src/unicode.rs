@@ -7,10 +7,10 @@ use crate::unicodetables::{
 };
 use crate::util::SliceHelp;
 #[cfg(not(feature = "std"))]
-use alloc::{boxed::Box, vec::Vec};
+use alloc::{borrow::Cow, boxed::Box, vec::Vec};
 use core::cmp::Ordering;
 #[cfg(feature = "std")]
-use std::{boxed::Box, vec::Vec};
+use std::{borrow::Cow, boxed::Box, sync::OnceLock, vec::Vec};
 
 // CodePointRange packs a code point and a length together into a u32.
 // We currently do not need to store any information about code points in plane 16 (U+100000),
@@ -390,8 +390,90 @@ pub(crate) fn decode_string_sets(bytes: &[u8]) -> Vec<Box<[u32]>> {
     out
 }
 
+/// A packed table of delta-varint encoded Unicode [`Interval`] slices.
+///
+/// Under `std`, all intervals are decoded once on first access and retained
+/// for the lifetime of the process via `std::sync::OnceLock`. Under `no_std`
+/// with `alloc`, the requested slice is decoded on demand.
+pub(crate) struct IntervalTable {
+    bytes: &'static [u8],
+    #[cfg(feature = "std")]
+    total_intervals: usize,
+    #[cfg(feature = "std")]
+    cell: OnceLock<Vec<Interval>>,
+}
+
+impl IntervalTable {
+    #[cfg(feature = "std")]
+    pub(crate) const fn new(bytes: &'static [u8], total_intervals: usize) -> Self {
+        Self {
+            bytes,
+            total_intervals,
+            cell: OnceLock::new(),
+        }
+    }
+
+    #[cfg(not(feature = "std"))]
+    pub(crate) const fn new(bytes: &'static [u8], _total_intervals: usize) -> Self {
+        Self { bytes }
+    }
+
+    #[cfg(feature = "std")]
+    pub(crate) fn slice(&'static self, start: usize, end: usize) -> Cow<'static, [Interval]> {
+        let all = self
+            .cell
+            .get_or_init(|| decode_all_intervals(self.bytes, self.total_intervals));
+        Cow::Borrowed(&all[start..end])
+    }
+
+    #[cfg(not(feature = "std"))]
+    pub(crate) fn slice(&'static self, start: usize, end: usize) -> Cow<'static, [Interval]> {
+        Cow::Owned(decode_interval_slice(self.bytes, start, end))
+    }
+}
+
+#[cfg(feature = "std")]
+pub(crate) fn decode_all_intervals(bytes: &[u8], total: usize) -> Vec<Interval> {
+    let mut out = Vec::with_capacity(total);
+    let mut pos = 0;
+    while pos < bytes.len() {
+        let count = read_varint(bytes, &mut pos) as usize;
+        let mut prev = 0u32;
+        for _ in 0..count {
+            let first = prev + read_varint(bytes, &mut pos);
+            let last = first + read_varint(bytes, &mut pos);
+            out.push(Interval::new(first, last));
+            prev = last;
+        }
+    }
+    debug_assert_eq!(out.len(), total);
+    out
+}
+
+#[cfg(not(feature = "std"))]
+pub(crate) fn decode_interval_slice(bytes: &[u8], start: usize, end: usize) -> Vec<Interval> {
+    let mut out = Vec::with_capacity(end - start);
+    let mut pos = 0;
+    let mut idx = 0;
+    while pos < bytes.len() && idx < end {
+        let count = read_varint(bytes, &mut pos) as usize;
+        let mut prev = 0u32;
+        for _ in 0..count {
+            let first = prev + read_varint(bytes, &mut pos);
+            let last = first + read_varint(bytes, &mut pos);
+            if idx >= start && idx < end {
+                out.push(Interval::new(first, last));
+            }
+            prev = last;
+            idx += 1;
+        }
+    }
+    debug_assert_eq!(out.len(), end - start);
+    out
+}
+
 pub(crate) enum PropertyEscapeKind {
-    CharacterClass(&'static [Interval]),
+    CharacterClass(Cow<'static, [Interval]>),
     StringSet(UnicodeStringProperty),
 }
 
@@ -725,5 +807,39 @@ mod tests {
         assert_eq!(decoded.len(), 2);
         assert_eq!(&*decoded[0], sets[0]);
         assert_eq!(&*decoded[1], sets[1]);
+    }
+
+    #[test]
+    fn test_decode_intervals() {
+        let tables: &[&[(u32, u32)]] = &[
+            &[(65, 90), (97, 122), (0x10000, 0x10ffff)],
+            &[],
+            &[(0, 0), (1000, 1005)],
+        ];
+        let mut buf = Vec::new();
+        for table in tables {
+            encode_varint(&mut buf, table.len() as u32);
+            let mut prev = 0;
+            for &(first, last) in *table {
+                encode_varint(&mut buf, first - prev);
+                encode_varint(&mut buf, last - first);
+                prev = last;
+            }
+        }
+        let expected = [
+            Interval::new(65, 90),
+            Interval::new(97, 122),
+            Interval::new(0x10000, 0x10ffff),
+            Interval::new(0, 0),
+            Interval::new(1000, 1005),
+        ];
+        #[cfg(feature = "std")]
+        assert_eq!(decode_all_intervals(&buf, expected.len()), expected);
+        #[cfg(not(feature = "std"))]
+        {
+            assert_eq!(decode_interval_slice(&buf, 0, 3), expected[0..3]);
+            assert_eq!(decode_interval_slice(&buf, 3, 3), expected[3..3]);
+            assert_eq!(decode_interval_slice(&buf, 3, 5), expected[3..5]);
+        }
     }
 }

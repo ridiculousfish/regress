@@ -1,4 +1,4 @@
-use crate::{GenUnicode, codepoints_to_range, format_interval_table, merge_sorted_ranges};
+use crate::{GenUnicode, codepoints_to_range, merge_sorted_ranges};
 use codegen::{Block, Enum, Function};
 
 impl GenUnicode {
@@ -14,9 +14,9 @@ impl GenUnicode {
         as_ranges_fn
             .vis("pub(crate)")
             .arg("value", "&UnicodePropertyBinary")
-            .ret("&'static [Interval]")
+            .ret("Cow<'static, [Interval]>")
             .line("use UnicodePropertyBinary::*;");
-        let mut as_ranges_fn_match_block = Block::new("match value");
+        let mut as_ranges_fn_match_block = Block::new("let table = match value");
 
         let mut property_from_str_fn = Function::new("unicode_property_binary_from_str");
         property_from_str_fn
@@ -32,28 +32,23 @@ impl GenUnicode {
             codepoints.sort();
             merge_sorted_ranges(&mut codepoints);
 
-            self.scope.raw(format_interval_table(
-                &orig_name.to_uppercase(),
-                &codepoints,
-            ));
+            self.add_interval_table(&orig_name.to_uppercase(), &codepoints);
 
-            self.scope
-                .new_fn(format!("{}_ranges", orig_name.to_lowercase()))
-                .vis("pub(crate)")
-                .ret("&'static [Interval]")
-                .line(format!("&{}", orig_name.to_uppercase()))
-                .doc(format!(
-                    "Return the code point ranges of the '{}' Unicode property.",
-                    orig_name
-                ));
+            if matches!(orig_name, &"ID_Start" | &"ID_Continue") {
+                self.scope
+                    .new_fn(format!("{}_ranges", orig_name.to_lowercase()))
+                    .vis("pub(crate)")
+                    .ret("Cow<'static, [Interval]>")
+                    .line(format!("get_intervals({})", orig_name.to_uppercase()))
+                    .doc(format!(
+                        "Return the code point ranges of the '{}' Unicode property.",
+                        orig_name
+                    ));
+            }
 
             property_enum.new_variant(*name);
 
-            as_ranges_fn_match_block.line(format!(
-                "{} => {}_ranges(),",
-                name,
-                orig_name.to_lowercase()
-            ));
+            as_ranges_fn_match_block.line(format!("{} => {},", name, orig_name.to_uppercase()));
 
             property_from_str_fn_match_block.line(if alias.is_empty() {
                 format!("\"{}\" => Some({}),", orig_name, name)
@@ -68,24 +63,10 @@ impl GenUnicode {
         property_enum.new_variant("Assigned");
 
         self.scope
-            .raw("pub(crate) const ASCII: [Interval; 1] = [Interval::new(0, 127)];");
+            .raw("const ASCII: [Interval; 1] = [Interval::new(0, 127)];");
 
         self.scope
-            .new_fn("ascii_ranges")
-            .vis("pub(crate)")
-            .ret("&'static [Interval]")
-            .line("&ASCII")
-            .doc("Return the code point ranges of the 'ASCII' Unicode property.");
-
-        self.scope
-            .raw("pub(crate) const ANY: [Interval; 1] = [Interval::new(0, 1114111)];");
-
-        self.scope
-            .new_fn("any_ranges")
-            .vis("pub(crate)")
-            .ret("&'static [Interval]")
-            .line("&ANY")
-            .doc("Return the code point ranges of the 'ANY' Unicode property.");
+            .raw("const ANY: [Interval; 1] = [Interval::new(0, 1114111)];");
 
         let mut unassigned_codepoints = Vec::new();
         for row in &self.derived_general_category {
@@ -107,25 +88,19 @@ impl GenUnicode {
             assigned_codepoints.push((start, 0x10FFFF))
         }
 
-        self.scope
-            .raw(format_interval_table("ASSIGNED", &assigned_codepoints));
+        self.add_interval_table("ASSIGNED", &assigned_codepoints);
 
-        self.scope
-            .new_fn("assigned_ranges")
-            .vis("pub(crate)")
-            .ret("&'static [Interval]")
-            .line("&ASSIGNED")
-            .doc("Return the code point ranges of the 'ANY' Unicode property.");
-
-        as_ranges_fn_match_block.line("Ascii => ascii_ranges(),");
-        as_ranges_fn_match_block.line("Any => any_ranges(),");
-        as_ranges_fn_match_block.line("Assigned => assigned_ranges(),");
+        as_ranges_fn_match_block.line("Ascii => return Cow::Borrowed(&ASCII),");
+        as_ranges_fn_match_block.line("Any => return Cow::Borrowed(&ANY),");
+        as_ranges_fn_match_block.line("Assigned => ASSIGNED,");
 
         property_from_str_fn_match_block.line("\"ASCII\" => Some(Ascii),");
         property_from_str_fn_match_block.line("\"Any\" => Some(Any),");
         property_from_str_fn_match_block.line("\"Assigned\" => Some(Assigned),");
 
+        as_ranges_fn_match_block.after(";");
         as_ranges_fn.push_block(as_ranges_fn_match_block);
+        as_ranges_fn.line("get_intervals(table)");
 
         property_from_str_fn_match_block.line("_ => None,");
         property_from_str_fn.push_block(property_from_str_fn_match_block);

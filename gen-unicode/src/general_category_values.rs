@@ -1,4 +1,4 @@
-use crate::{GenUnicode, codepoints_to_range, format_interval_table, merge_sorted_ranges};
+use crate::{GenUnicode, codepoints_to_range, merge_sorted_ranges};
 use codegen::{Block, Enum, Function};
 use std::collections::HashMap;
 
@@ -15,9 +15,9 @@ impl GenUnicode {
         as_ranges_fn
             .vis("pub(crate)")
             .arg("value", "&UnicodePropertyValueGeneralCategory")
-            .ret("&'static [Interval]")
+            .ret("Cow<'static, [Interval]>")
             .line("use UnicodePropertyValueGeneralCategory::*;");
-        let mut as_ranges_fn_match_block = Block::new("match value");
+        let mut as_ranges_fn_match_block = Block::new("let table = match value");
 
         let mut property_from_str_fn =
             Function::new("unicode_property_value_general_category_from_str");
@@ -40,28 +40,11 @@ impl GenUnicode {
             codepoints.sort();
             merge_sorted_ranges(&mut codepoints);
 
-            self.scope.raw(format_interval_table(
-                &orig_name.to_uppercase(),
-                &codepoints,
-            ));
-
-            self.scope
-                .new_fn(format!("{}_ranges", orig_name.to_lowercase()))
-                .vis("pub(crate)")
-                .ret("&'static [Interval]")
-                .line(format!("&{}", orig_name.to_uppercase()))
-                .doc(format!(
-                    "Return the code point ranges of the '{}' Unicode property.",
-                    orig_name
-                ));
+            self.add_interval_table(&orig_name.to_uppercase(), &codepoints);
 
             property_enum.new_variant(*name);
 
-            as_ranges_fn_match_block.line(format!(
-                "{} => {}_ranges(),",
-                name,
-                orig_name.to_lowercase()
-            ));
+            as_ranges_fn_match_block.line(format!("{} => {},", name, orig_name.to_uppercase()));
 
             property_from_str_fn_match_block.line(if alias0.is_empty() {
                 format!("\"{}\" | \"{}\" => Some({}),", alias1, orig_name, name)
@@ -87,28 +70,11 @@ impl GenUnicode {
             codepoints.sort();
             merge_sorted_ranges(&mut codepoints);
 
-            self.scope.raw(format_interval_table(
-                &orig_name.to_uppercase(),
-                &codepoints,
-            ));
-
-            self.scope
-                .new_fn(format!("{}_ranges", orig_name.to_lowercase()))
-                .vis("pub(crate)")
-                .ret("&'static [Interval]")
-                .line(format!("&{}", orig_name.to_uppercase()))
-                .doc(format!(
-                    "Return the code point ranges of the '{}' Unicode property.",
-                    orig_name
-                ));
+            self.add_interval_table(&orig_name.to_uppercase(), &codepoints);
 
             property_enum.new_variant(*name);
 
-            as_ranges_fn_match_block.line(format!(
-                "{} => {}_ranges(),",
-                name,
-                orig_name.to_lowercase()
-            ));
+            as_ranges_fn_match_block.line(format!("{} => {},", name, orig_name.to_uppercase()));
 
             property_from_str_fn_match_block.line(if alias0.is_empty() {
                 format!("\"{}\" | \"{}\" => Some({}),", alias1, orig_name, name)
@@ -120,7 +86,9 @@ impl GenUnicode {
             });
         }
 
+        as_ranges_fn_match_block.after(";");
         as_ranges_fn.push_block(as_ranges_fn_match_block);
+        as_ranges_fn.line("get_intervals(table)");
 
         property_from_str_fn_match_block.line("_ => None,");
         property_from_str_fn.push_block(property_from_str_fn_match_block);

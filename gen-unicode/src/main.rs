@@ -26,6 +26,8 @@ const UCD_PATH: &str = "/tmp/ucd-17.0.0";
 pub(crate) struct GenUnicode {
     pub(crate) scope: Scope,
     pub(crate) scope_tests: Scope,
+    pub(crate) intervals_data: Vec<u8>,
+    pub(crate) intervals_count: usize,
     pub(crate) strings_data: Vec<u8>,
     pub(crate) case_folds: Vec<CaseFold>,
     pub(crate) property_value_aliases: Vec<PropertyValueAlias>,
@@ -45,6 +47,8 @@ fn main() {
     let mut r#gen = GenUnicode {
         scope: Scope::new(),
         scope_tests: Scope::new(),
+        intervals_data: Vec::new(),
+        intervals_count: 0,
         strings_data: Vec::new(),
         case_folds: parse(UCD_PATH).expect("could not parse CaseFolding.txt"),
         property_value_aliases: parse(UCD_PATH).expect("could not parse PropertyValueAliases.txt"),
@@ -93,11 +97,11 @@ fn main() {
 
     r#gen.scope.raw(
         r#"use crate::codepointset::Interval;
-use crate::unicode::{FoldRange, decode_string_sets};
+use crate::unicode::{FoldRange, IntervalTable, decode_string_sets};
 #[cfg(not(feature = "std"))]
-use alloc::{boxed::Box, vec::Vec};
+use alloc::{borrow::Cow, boxed::Box, vec::Vec};
 #[cfg(feature = "std")]
-use std::{boxed::Box, vec::Vec};"#,
+use std::{borrow::Cow, boxed::Box, vec::Vec};"#,
     );
 
     r#gen.generate_binary_properties();
@@ -108,11 +112,30 @@ use std::{boxed::Box, vec::Vec};"#,
     r#gen.generate_legacy_canonicalize();
     r#gen.generate_string_properties();
 
-    r#gen.scope.raw(
-        r#"fn get_string_sets(range: (u32, u32)) -> Vec<Box<[u32]>> {
+    let mut intervals_literal = String::from("const INTERVALS_DATA: &[u8] = &[\n");
+    for chunk in r#gen.intervals_data.chunks(20) {
+        intervals_literal.push_str("    ");
+        for b in chunk {
+            intervals_literal.push_str(&format!("{b}, "));
+        }
+        intervals_literal.push('\n');
+    }
+    intervals_literal.push_str("];");
+    r#gen.scope.raw(intervals_literal);
+
+    r#gen.scope.raw(format!(
+        r#"static INTERVALS: IntervalTable = IntervalTable::new(INTERVALS_DATA, {});
+
+#[inline]
+fn get_intervals(range: (u32, u32)) -> Cow<'static, [Interval]> {{
+    INTERVALS.slice(range.0 as usize, range.1 as usize)
+}}
+
+fn get_string_sets(range: (u32, u32)) -> Vec<Box<[u32]>> {{
     decode_string_sets(&STRING_PROPERTIES_DATA[range.0 as usize..range.1 as usize])
-}"#,
-    );
+}}"#,
+        r#gen.intervals_count
+    ));
 
     r#gen.scope_tests.import("common", "*");
     r#gen.scope_tests.raw("pub mod common;");
@@ -282,30 +305,38 @@ pub(crate) fn encode_varint(buf: &mut Vec<u8>, mut val: u32) {
     buf.push(val as u8);
 }
 
-/// Format code points
-pub(crate) fn format_interval_table(name: &str, codepoints: &[(u32, u32)]) -> String {
-    // Verify ranges are sorted and non-overlapping
-    for window in codepoints.windows(2) {
-        let (_, prev_end) = window[0];
-        let (next_start, _) = window[1];
-        assert!(
-            prev_end < next_start,
-            "{}: ranges overlap or abut: {:?}",
-            name,
-            window
-        );
-    }
+impl GenUnicode {
+    /// Encode an interval table using delta-varint encoding and emit its
+    /// `(start, end)` interval index range.
+    pub(crate) fn add_interval_table(&mut self, name: &str, codepoints: &[(u32, u32)]) {
+        // Verify ranges are sorted and non-overlapping
+        for window in codepoints.windows(2) {
+            let (_, prev_end) = window[0];
+            let (next_start, _) = window[1];
+            assert!(
+                prev_end < next_start,
+                "{}: ranges overlap or abut: {:?}",
+                name,
+                window
+            );
+        }
 
-    format!(
-        "const {}: [Interval; {}] = [{}];",
-        name,
-        codepoints.len(),
-        codepoints
-            .iter()
-            .map(|(first, last)| format!("Interval::new({}, {}),", first, last))
-            .collect::<Vec<String>>()
-            .join("")
-    )
+        let start = self.intervals_count;
+        encode_varint(&mut self.intervals_data, codepoints.len() as u32);
+        let mut prev = 0u32;
+        for &(first, last) in codepoints {
+            encode_varint(&mut self.intervals_data, first - prev);
+            encode_varint(&mut self.intervals_data, last - first);
+            prev = last;
+        }
+        self.intervals_count += codepoints.len();
+        let end = self.intervals_count;
+
+        self.scope.raw(format!(
+            "const {}: (u32, u32) = ({}, {});",
+            name, start, end
+        ));
+    }
 }
 
 #[cfg(test)]
