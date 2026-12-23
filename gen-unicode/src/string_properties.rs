@@ -1,4 +1,4 @@
-use crate::{GenUnicode, UCD_PATH};
+use crate::{GenUnicode, UCD_PATH, encode_varint};
 use codegen::{Block, Enum, Function};
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -95,9 +95,9 @@ impl GenUnicode {
         as_ranges_fn
             .vis("pub(crate)")
             .arg("value", "&UnicodeStringProperty")
-            .ret("&'static [&'static [u32]]")
+            .ret("Vec<Box<[u32]>>")
             .line("use UnicodeStringProperty::*;");
-        let mut as_ranges_fn_match_block = Block::new("match value");
+        let mut as_ranges_fn_match_block = Block::new("let sets = match value");
 
         let mut property_from_str_fn = Function::new("unicode_string_property_from_str");
         property_from_str_fn
@@ -107,44 +107,56 @@ impl GenUnicode {
             .line("use UnicodeStringProperty::*;");
         let mut property_from_str_fn_match_block = Block::new("match s");
 
+        let mut rgi_component_count = 0usize;
         for (name, name_enum, sets) in &property_sets {
-            self.scope.raw(format!(
-                "static {}: &[&[u32]; {}] = &[{}];",
-                name.to_uppercase(),
-                sets.len(),
-                sets.iter()
-                    .map(|codepoints| codepoints
-                        .iter()
-                        .map(|cp| cp.value().to_string())
-                        .collect::<Vec<String>>()
-                        .join(","))
-                    .map(|s| format!("&[{}],", s.as_str()))
-                    .collect::<Vec<String>>()
-                    .join("")
-            ));
+            let byte_range = if name == "RGI_Emoji" {
+                assert_eq!(
+                    rgi_component_count,
+                    sets.len(),
+                    "RGI_Emoji must be the exact concatenation of the preceding string properties"
+                );
+                (0, self.strings_data.len())
+            } else {
+                rgi_component_count += sets.len();
+                let start = self.strings_data.len();
+                for codepoints in sets {
+                    assert!(codepoints.len() <= u8::MAX as usize);
+                    self.strings_data.push(codepoints.len() as u8);
+                    for cp in codepoints {
+                        encode_varint(&mut self.strings_data, cp.value());
+                    }
+                }
+                (start, self.strings_data.len())
+            };
 
-            self.scope
-                .new_fn(format!("{}_sets", name.to_lowercase()))
-                .vis("pub(crate)")
-                .ret("&'static [&'static [u32]]")
-                .line(format!("{}.as_slice()", name.to_uppercase()))
-                .doc(format!(
-                    "Return the code point ranges of the '{}' Unicode property.",
-                    name
-                ));
+            self.scope.raw(format!(
+                "const {}: (u32, u32) = ({}, {});",
+                name.to_uppercase(),
+                byte_range.0,
+                byte_range.1,
+            ));
 
             property_enum.new_variant(name_enum);
 
-            as_ranges_fn_match_block.line(format!(
-                "{} => {}_sets(),",
-                &name_enum,
-                name.to_lowercase()
-            ));
+            as_ranges_fn_match_block.line(format!("{} => {},", &name_enum, name.to_uppercase()));
 
             property_from_str_fn_match_block.line(format!("\"{}\" => Some({}),", name, name_enum));
         }
 
+        let mut data_literal = String::from("const STRING_PROPERTIES_DATA: &[u8] = &[\n");
+        for chunk in self.strings_data.chunks(20) {
+            data_literal.push_str("    ");
+            for b in chunk {
+                data_literal.push_str(&format!("{b}, "));
+            }
+            data_literal.push('\n');
+        }
+        data_literal.push_str("];");
+        self.scope.raw(data_literal);
+
+        as_ranges_fn_match_block.after(";");
         as_ranges_fn.push_block(as_ranges_fn_match_block);
+        as_ranges_fn.line("get_string_sets(sets)");
         property_from_str_fn_match_block.line("_ => None,");
         property_from_str_fn.push_block(property_from_str_fn_match_block);
 
