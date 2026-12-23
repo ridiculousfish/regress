@@ -135,7 +135,7 @@ impl GenUnicode {
         as_ranges_fn_sc
             .vis("pub(crate)")
             .arg("value", "&UnicodePropertyValueScript")
-            .ret("&'static [Interval]")
+            .ret("PackedIntervals")
             .line("use UnicodePropertyValueScript::*;");
         let mut as_ranges_fn_sc_match_block = Block::new("match value");
 
@@ -143,7 +143,7 @@ impl GenUnicode {
         as_ranges_fn_scx
             .vis("pub(crate)")
             .arg("value", "&UnicodePropertyValueScript")
-            .ret("&'static [Interval]")
+            .ret("PackedIntervals")
             .line("use UnicodePropertyValueScript::*;");
         let mut as_ranges_fn_scx_match_block = Block::new("match value");
 
@@ -175,13 +175,13 @@ impl GenUnicode {
             ));
 
             as_ranges_fn_sc_match_block.line(format!(
-                "{} => &{},",
+                "{} => {},",
                 script.enum_name, script.codepoints_sc_name
             ));
 
             if script.codepoints_scx.is_empty() {
                 as_ranges_fn_scx_match_block.line(format!(
-                    "{} => &{},",
+                    "{} => {},",
                     script.enum_name, script.codepoints_sc_name
                 ));
 
@@ -199,7 +199,7 @@ impl GenUnicode {
                 ));
 
                 as_ranges_fn_scx_match_block.line(format!(
-                    "{} => &{},",
+                    "{} => {},",
                     script.enum_name, script.codepoints_scx_name
                 ));
             } else {
@@ -214,7 +214,7 @@ impl GenUnicode {
                 ));
 
                 as_ranges_fn_scx_match_block.line(format!(
-                    "{} => &{},",
+                    "{} => {},",
                     script.enum_name, script.codepoints_scx_name
                 ));
             }

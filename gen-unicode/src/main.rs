@@ -96,7 +96,12 @@ fn main() {
         .expect("Failed to write to tests file");
 
     r#gen.scope.import("crate::unicode", "FoldRange");
-    r#gen.scope.import("crate::codepointset", "Interval");
+    r#gen
+        .scope
+        .import("crate::packed_intervals", "PackedIntervals");
+    r#gen
+        .scope
+        .import("crate::packed_intervals", "packed_intervals");
     r#gen.scope.import("crate::sequences", "Ends");
     r#gen.scope.import("crate::sequences", "SequenceRange");
 
@@ -269,7 +274,7 @@ impl DeltaBlock {
     }
 }
 
-/// Format code points
+/// Format sorted, disjoint code point ranges as a table of packed intervals.
 pub(crate) fn format_interval_table(name: &str, codepoints: &[(u32, u32)]) -> String {
     // Verify ranges are sorted and non-overlapping
     for window in codepoints.windows(2) {
@@ -284,14 +289,13 @@ pub(crate) fn format_interval_table(name: &str, codepoints: &[(u32, u32)]) -> St
     }
 
     format!(
-        "const {}: [Interval; {}] = [{}];",
+        "const {}: PackedIntervals = packed_intervals![{}];",
         name,
-        codepoints.len(),
         codepoints
             .iter()
-            .map(|&(first, last)| format!("Interval::new({}, {}),", hex(first), hex(last)))
+            .map(|&(first, last)| format!("({}, {})", hex(first), hex(last)))
             .collect::<Vec<String>>()
-            .join("")
+            .join(", ")
     )
 }
 

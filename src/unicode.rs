@@ -419,7 +419,7 @@ pub(crate) fn unicode_property_from_str(
         }
     };
     Some(PropertyEscapeKind::CharacterClass(
-        CodePointSet::from_sorted_disjoint_intervals(intervals.to_vec()),
+        CodePointSet::from_sorted_disjoint_intervals(intervals.iter().collect()),
     ))
 }
 

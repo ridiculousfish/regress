@@ -179,6 +179,7 @@ mod ir;
 mod literal;
 mod matchers;
 mod optimizer;
+mod packed_intervals;
 mod parse;
 mod position;
 mod scm;

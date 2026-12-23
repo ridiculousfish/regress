@@ -2,7 +2,7 @@
 
 use crate::{
     api, charclasses,
-    codepointset::{CODE_POINT_MAX, CodePoint, CodePointSet, Interval, interval_contains},
+    codepointset::{CODE_POINT_MAX, CodePoint, CodePointSet, Interval},
     insn::MAX_CHAR_SET_LENGTH,
     ir,
     types::{
@@ -1959,7 +1959,7 @@ where
                 }
             }
 
-            if interval_contains(id_start_ranges(), c.into()) || c == '$' || c == '_' {
+            if id_start_ranges().contains(c.into()) || c == '$' || c == '_' {
                 group_name.push(c);
             } else {
                 self.input = orig_input;
@@ -1988,7 +1988,7 @@ where
                     break;
                 }
 
-                if interval_contains(id_continue_ranges(), c.into()) || c == '$' || c == '_' || c == '\u{200C}' /* <ZWNJ> */ || c == '\u{200D}'
+                if id_continue_ranges().contains(c.into()) || c == '$' || c == '_' || c == '\u{200C}' /* <ZWNJ> */ || c == '\u{200D}'
                 /* <ZWJ> */
                 {
                     group_name.push(c);

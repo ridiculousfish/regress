@@ -14,7 +14,7 @@ impl GenUnicode {
         as_ranges_fn
             .vis("pub(crate)")
             .arg("value", "&UnicodePropertyBinary")
-            .ret("&'static [Interval]")
+            .ret("PackedIntervals")
             .line("use UnicodePropertyBinary::*;");
         let mut as_ranges_fn_match_block = Block::new("match value");
 
@@ -40,8 +40,8 @@ impl GenUnicode {
             self.scope
                 .new_fn(format!("{}_ranges", orig_name.to_lowercase()))
                 .vis("pub(crate)")
-                .ret("&'static [Interval]")
-                .line(format!("&{}", orig_name.to_uppercase()))
+                .ret("PackedIntervals")
+                .line(orig_name.to_uppercase())
                 .doc(format!(
                     "Return the code point ranges of the '{}' Unicode property.",
                     orig_name
@@ -68,23 +68,23 @@ impl GenUnicode {
         property_enum.new_variant("Assigned");
 
         self.scope
-            .raw("pub(crate) const ASCII: [Interval; 1] = [Interval::new(0x0000, 0x007F)];");
+            .raw(format_interval_table("ASCII", &[(0x0000, 0x007F)]));
 
         self.scope
             .new_fn("ascii_ranges")
             .vis("pub(crate)")
-            .ret("&'static [Interval]")
-            .line("&ASCII")
+            .ret("PackedIntervals")
+            .line("ASCII")
             .doc("Return the code point ranges of the 'ASCII' Unicode property.");
 
         self.scope
-            .raw("pub(crate) const ANY: [Interval; 1] = [Interval::new(0x0000, 0x10FFFF)];");
+            .raw(format_interval_table("ANY", &[(0x0000, 0x10FFFF)]));
 
         self.scope
             .new_fn("any_ranges")
             .vis("pub(crate)")
-            .ret("&'static [Interval]")
-            .line("&ANY")
+            .ret("PackedIntervals")
+            .line("ANY")
             .doc("Return the code point ranges of the 'ANY' Unicode property.");
 
         let mut unassigned_codepoints = Vec::new();
@@ -113,8 +113,8 @@ impl GenUnicode {
         self.scope
             .new_fn("assigned_ranges")
             .vis("pub(crate)")
-            .ret("&'static [Interval]")
-            .line("&ASSIGNED")
+            .ret("PackedIntervals")
+            .line("ASSIGNED")
             .doc("Return the code point ranges of the 'ANY' Unicode property.");
 
         as_ranges_fn_match_block.line("Ascii => ascii_ranges(),");

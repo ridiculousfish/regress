@@ -15,7 +15,7 @@ impl GenUnicode {
         as_ranges_fn
             .vis("pub(crate)")
             .arg("value", "&UnicodePropertyValueGeneralCategory")
-            .ret("&'static [Interval]")
+            .ret("PackedIntervals")
             .line("use UnicodePropertyValueGeneralCategory::*;");
         let mut as_ranges_fn_match_block = Block::new("match value");
 
@@ -48,8 +48,8 @@ impl GenUnicode {
             self.scope
                 .new_fn(format!("{}_ranges", orig_name.to_lowercase()))
                 .vis("pub(crate)")
-                .ret("&'static [Interval]")
-                .line(format!("&{}", orig_name.to_uppercase()))
+                .ret("PackedIntervals")
+                .line(orig_name.to_uppercase())
                 .doc(format!(
                     "Return the code point ranges of the '{}' Unicode property.",
                     orig_name
@@ -95,8 +95,8 @@ impl GenUnicode {
             self.scope
                 .new_fn(format!("{}_ranges", orig_name.to_lowercase()))
                 .vis("pub(crate)")
-                .ret("&'static [Interval]")
-                .line(format!("&{}", orig_name.to_uppercase()))
+                .ret("PackedIntervals")
+                .line(orig_name.to_uppercase())
                 .doc(format!(
                     "Return the code point ranges of the '{}' Unicode property.",
                     orig_name
