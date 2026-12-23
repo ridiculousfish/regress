@@ -1086,10 +1086,9 @@ where
                         self.consume(ec);
                         let negate = ec == 'P' as u32;
                         match self.try_consume_unicode_property_escape()? {
-                            PropertyEscapeKind::CharacterClass(s) => Ok(Some(ClassAtom::Range {
-                                iv: CodePointSet::from_sorted_disjoint_intervals(s.to_vec()),
-                                negate,
-                            })),
+                            PropertyEscapeKind::CharacterClass(iv) => {
+                                Ok(Some(ClassAtom::Range { iv, negate }))
+                            }
                             PropertyEscapeKind::StringSet(_) => error("Invalid property escape"),
                         }
                     }
@@ -1360,11 +1359,7 @@ where
                     0x70 /* p */ => {
                         self.consume('p');
                         match self.try_consume_unicode_property_escape()? {
-                            PropertyEscapeKind::CharacterClass(intervals) => {
-                                Ok(CharacterClassEscape(CodePointSet::from_sorted_disjoint_intervals(
-                                    intervals.to_vec(),
-                                )))
-                            }
+                            PropertyEscapeKind::CharacterClass(cps) => Ok(CharacterClassEscape(cps)),
                             PropertyEscapeKind::StringSet(strings) => {
                                 Ok(ClassStringDisjunction(ClassSetAlternativeStrings(strings), true))
                             }
@@ -1374,10 +1369,7 @@ where
                     0x50 /* P */ => {
                         self.consume('P');
                         match self.try_consume_unicode_property_escape()? {
-                            PropertyEscapeKind::CharacterClass(s) => {
-                                let mut cps = CodePointSet::from_sorted_disjoint_intervals(
-                                    s.to_vec(),
-                                );
+                            PropertyEscapeKind::CharacterClass(mut cps) => {
                                 if self.flags.icase {
                                     cps = unicode::add_icase_code_points(cps, self.flags.unicode_or_unicode_sets());
                                 }
@@ -1724,8 +1716,7 @@ where
                 let negate = c == 'P' as u32;
                 let property_escape = self.try_consume_unicode_property_escape()?;
                 match property_escape {
-                    PropertyEscapeKind::CharacterClass(s) => {
-                        let mut cps = CodePointSet::from_sorted_disjoint_intervals(s.to_vec());
+                    PropertyEscapeKind::CharacterClass(mut cps) => {
                         if self.flags.icase {
                             // Per ES2024: apply SimpleCaseFolding to the property set first.
                             // For \P (inverted): complement before expansion so that case

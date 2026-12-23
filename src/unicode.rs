@@ -369,7 +369,7 @@ pub fn add_icase_code_points(mut input: CodePointSet, unicode: bool) -> CodePoin
 }
 
 pub(crate) enum PropertyEscapeKind {
-    CharacterClass(&'static [Interval]),
+    CharacterClass(CodePointSet),
     StringSet(Vec<Box<[CodePoint]>>),
 }
 
@@ -396,34 +396,31 @@ pub(crate) fn unicode_property_from_str(
     name: Option<UnicodePropertyName>,
     unicode_sets: bool,
 ) -> Option<PropertyEscapeKind> {
-    match name {
-        Some(UnicodePropertyName::GeneralCategory) => Some(PropertyEscapeKind::CharacterClass(
-            general_category_property_value_ranges(
-                &unicode_property_value_general_category_from_str(s)?,
-            ),
-        )),
-        Some(UnicodePropertyName::Script) => Some(PropertyEscapeKind::CharacterClass(
-            script_value_ranges(&unicode_property_value_script_from_str(s)?),
-        )),
-        Some(UnicodePropertyName::ScriptExtensions) => Some(PropertyEscapeKind::CharacterClass(
-            script_extensions_value_ranges(&unicode_property_value_script_from_str(s)?),
-        )),
+    let intervals = match name {
+        Some(UnicodePropertyName::GeneralCategory) => general_category_property_value_ranges(
+            &unicode_property_value_general_category_from_str(s)?,
+        ),
+        Some(UnicodePropertyName::Script) => {
+            script_value_ranges(&unicode_property_value_script_from_str(s)?)
+        }
+        Some(UnicodePropertyName::ScriptExtensions) => {
+            script_extensions_value_ranges(&unicode_property_value_script_from_str(s)?)
+        }
         None => {
             if let Some(value) = unicode_property_binary_from_str(s) {
-                return Some(PropertyEscapeKind::CharacterClass(binary_property_ranges(
-                    &value,
-                )));
-            }
-            if unicode_sets && let Some(table) = string_property_sequences(s) {
+                binary_property_ranges(&value)
+            } else if unicode_sets && let Some(table) = string_property_sequences(s) {
                 return Some(PropertyEscapeKind::StringSet(sequences::strings(table)));
-            }
-            Some(PropertyEscapeKind::CharacterClass(
+            } else {
                 general_category_property_value_ranges(
                     &unicode_property_value_general_category_from_str(s)?,
-                ),
-            ))
+                )
+            }
         }
-    }
+    };
+    Some(PropertyEscapeKind::CharacterClass(
+        CodePointSet::from_sorted_disjoint_intervals(intervals.to_vec()),
+    ))
 }
 
 #[cfg(test)]
