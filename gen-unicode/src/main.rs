@@ -1,5 +1,6 @@
 use codegen::Scope;
-use std::{fs::OpenOptions, io::Write};
+use miniz_oxide::deflate::compress_to_vec;
+use std::{fs, fs::OpenOptions, io::Write};
 use ucd_parse::{
     CaseFold, Codepoints, CoreProperty, DerivedNormalizationProperty, EmojiProperty, Property,
     PropertyValueAlias, Script, ScriptExtension, SpecialCaseMapping, UnicodeData,
@@ -96,7 +97,9 @@ fn main() {
         .expect("Failed to write to tests file");
 
     r#gen.scope.raw(
-        r#"use crate::codepointset::Interval;
+        r#"#[cfg(feature = "deflate")]
+use crate::blob::Blob;
+use crate::codepointset::Interval;
 use crate::unicode::{FoldRange, IntervalTable, decode_string_sets};
 #[cfg(not(feature = "std"))]
 use alloc::{borrow::Cow, boxed::Box, vec::Vec};
@@ -112,7 +115,8 @@ use std::{borrow::Cow, boxed::Box, vec::Vec};"#,
     r#gen.generate_legacy_canonicalize();
     r#gen.generate_string_properties();
 
-    let mut intervals_literal = String::from("const INTERVALS_DATA: &[u8] = &[\n");
+    let mut intervals_literal =
+        String::from("#[cfg(not(feature = \"deflate\"))]\nconst INTERVALS_DATA: &[u8] = &[\n");
     for chunk in r#gen.intervals_data.chunks(20) {
         intervals_literal.push_str("    ");
         for b in chunk {
@@ -124,17 +128,34 @@ use std::{borrow::Cow, boxed::Box, vec::Vec};"#,
     r#gen.scope.raw(intervals_literal);
 
     r#gen.scope.raw(format!(
-        r#"static INTERVALS: IntervalTable = IntervalTable::new(INTERVALS_DATA, {});
+        r#"#[cfg(not(feature = "deflate"))]
+static INTERVALS: IntervalTable = IntervalTable::new(INTERVALS_DATA, {count});
+
+#[cfg(feature = "deflate")]
+static INTERVALS: IntervalTable = IntervalTable::new(
+    include_bytes!("unicodetables_intervals.bin.deflate"),
+    {count},
+);
 
 #[inline]
 fn get_intervals(range: (u32, u32)) -> Cow<'static, [Interval]> {{
     INTERVALS.slice(range.0 as usize, range.1 as usize)
 }}
 
+#[cfg(feature = "deflate")]
+static STRINGS: Blob = Blob::new(include_bytes!("unicodetables_strings.bin.deflate"));
+
+#[cfg(not(feature = "deflate"))]
 fn get_string_sets(range: (u32, u32)) -> Vec<Box<[u32]>> {{
     decode_string_sets(&STRING_PROPERTIES_DATA[range.0 as usize..range.1 as usize])
+}}
+
+#[cfg(feature = "deflate")]
+fn get_string_sets(range: (u32, u32)) -> Vec<Box<[u32]>> {{
+    let data = STRINGS.get();
+    decode_string_sets(&data[range.0 as usize..range.1 as usize])
 }}"#,
-        r#gen.intervals_count
+        count = r#gen.intervals_count
     ));
 
     r#gen.scope_tests.import("common", "*");
@@ -146,6 +167,20 @@ fn get_string_sets(range: (u32, u32)) -> Vec<Box<[u32]>> {{
     file_unicode_tables
         .write_all(r#gen.scope.to_string().as_bytes())
         .expect("Failed to write to unicode tables file");
+
+    let compressed_intervals = compress_to_vec(&r#gen.intervals_data, 10);
+    fs::write(
+        "../src/unicodetables_intervals.bin.deflate",
+        &compressed_intervals,
+    )
+    .expect("Failed to write compressed intervals blob");
+
+    let compressed_strings = compress_to_vec(&r#gen.strings_data, 10);
+    fs::write(
+        "../src/unicodetables_strings.bin.deflate",
+        &compressed_strings,
+    )
+    .expect("Failed to write compressed strings blob");
 
     file_tests
         .write_all(r#gen.scope_tests.to_string().as_bytes())

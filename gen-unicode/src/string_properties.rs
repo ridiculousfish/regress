@@ -143,7 +143,9 @@ impl GenUnicode {
             property_from_str_fn_match_block.line(format!("\"{}\" => Some({}),", name, name_enum));
         }
 
-        let mut data_literal = String::from("const STRING_PROPERTIES_DATA: &[u8] = &[\n");
+        let mut data_literal = String::from(
+            "#[cfg(not(feature = \"deflate\"))]\nconst STRING_PROPERTIES_DATA: &[u8] = &[\n",
+        );
         for chunk in self.strings_data.chunks(20) {
             data_literal.push_str("    ");
             for b in chunk {

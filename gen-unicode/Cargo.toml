@@ -8,4 +8,5 @@ edition = "2024"
 
 [dependencies]
 codegen = "0.3.0"
+miniz_oxide = "0.9.1"
 ucd-parse = "0.1.13"

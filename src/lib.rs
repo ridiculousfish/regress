@@ -134,6 +134,8 @@ The major interpreter is the "classical backtracking" which uses an explicit bac
 
 - **pattern**. When enabled (nightly only), implements the `std::str::pattern::Pattern` trait for `Regex`, allowing it to be used with standard string methods like `str::find`, `str::contains`, `str::split`, etc. Only forward searching is supported, so methods that search from the end, like `str::rfind`, `str::rsplit`, `str::ends_with`, `str::strip_suffix`, and `str::trim_end_matches`, do not accept a `&Regex`.
 
+- **deflate**. When enabled, static Unicode property tables are stored as raw deflate streams and decompressed lazily on first use, significantly reducing compiled binary size at the cost of a small one-time decompression overhead when Unicode properties are first accessed.
+
 */
 
 #![cfg_attr(not(feature = "std"), no_std)]
@@ -163,6 +165,8 @@ pub use crate::api::*;
 mod util;
 
 mod api;
+#[cfg(feature = "deflate")]
+mod blob;
 mod bytesearch;
 mod charclasses;
 mod classicalbacktrack;

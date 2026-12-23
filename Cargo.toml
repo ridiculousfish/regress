@@ -38,6 +38,10 @@ utf16 = []
 # Enables Pattern trait implementation for str::find, str::contains, etc.
 pattern = []
 
+# Compresses static Unicode tables with raw deflate and decompresses them lazily on first use.
+deflate = ["dep:miniz_oxide"]
+
 [dependencies]
 hashbrown = { version = ">=0.16, <0.18", optional = true }
 memchr = { version = "2.4.0", default-features = false }
+miniz_oxide = { version = "0.9.1", optional = true, default-features = false, features = ["with-alloc"] }

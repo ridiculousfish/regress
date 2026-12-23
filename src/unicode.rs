@@ -420,15 +420,31 @@ impl IntervalTable {
 
     #[cfg(feature = "std")]
     pub(crate) fn slice(&'static self, start: usize, end: usize) -> Cow<'static, [Interval]> {
-        let all = self
-            .cell
-            .get_or_init(|| decode_all_intervals(self.bytes, self.total_intervals));
+        let all = self.cell.get_or_init(|| {
+            #[cfg(feature = "deflate")]
+            {
+                let raw = crate::blob::inflate(self.bytes);
+                decode_all_intervals(&raw, self.total_intervals)
+            }
+            #[cfg(not(feature = "deflate"))]
+            {
+                decode_all_intervals(self.bytes, self.total_intervals)
+            }
+        });
         Cow::Borrowed(&all[start..end])
     }
 
     #[cfg(not(feature = "std"))]
     pub(crate) fn slice(&'static self, start: usize, end: usize) -> Cow<'static, [Interval]> {
-        Cow::Owned(decode_interval_slice(self.bytes, start, end))
+        #[cfg(feature = "deflate")]
+        {
+            let raw = crate::blob::inflate(self.bytes);
+            Cow::Owned(decode_interval_slice(&raw, start, end))
+        }
+        #[cfg(not(feature = "deflate"))]
+        {
+            Cow::Owned(decode_interval_slice(self.bytes, start, end))
+        }
     }
 }
 
