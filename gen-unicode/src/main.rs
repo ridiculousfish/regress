@@ -1,4 +1,4 @@
-use codegen::Scope;
+use codegen::{Function, Scope};
 use std::{fs::OpenOptions, io::Write};
 use ucd_parse::{
     CaseFold, Codepoints, CoreProperty, DerivedNormalizationProperty, EmojiProperty, Property,
@@ -102,6 +102,7 @@ fn main() {
     r#gen
         .scope
         .import("crate::packed_intervals", "packed_intervals");
+    r#gen.scope.import("crate::packed_names", "PackedNames");
     r#gen.scope.import("crate::sequences", "Ends");
     r#gen.scope.import("crate::sequences", "SequenceRange");
 
@@ -141,6 +142,32 @@ fn main() {
         .arg(file_tests_path)
         .output()
         .expect("Failed to run 'cargo fmt' on tests file");
+}
+
+/// Emit a sorted lookup table, skipping empty aliases.
+fn name_lookup(function: &str, ty: &str, mut names: Vec<(&str, &str)>) -> Function {
+    names.retain(|(name, _)| !name.is_empty());
+    names.sort_unstable();
+    assert!(
+        names.is_sorted_by(|a, b| a.0 < b.0),
+        "duplicate name in {ty}"
+    );
+
+    let count = names.len();
+    let bytes: usize = names.iter().map(|(name, _)| name.len()).sum();
+    let mut f = Function::new(function);
+    f.vis("pub(crate)")
+        .arg("s", "&str")
+        .ret(format!("Option<{ty}>"))
+        .line(format!("use {ty}::*;"))
+        .line(format!(
+            "const TABLE: PackedNames<{ty}, {count}, {bytes}> = PackedNames::new(["
+        ));
+    for (name, variant) in names {
+        f.line(format!("    ({name:?}, {variant}),"));
+    }
+    f.line("]);").line("TABLE.lookup(s)");
+    f
 }
 
 /// Merge sorted code point ranges into a minimal set of disjoint, non-abutting ranges.

@@ -19,14 +19,7 @@ impl GenUnicode {
             .line("use UnicodePropertyValueGeneralCategory::*;");
         let mut as_ranges_fn_match_block = Block::new("match value");
 
-        let mut property_from_str_fn =
-            Function::new("unicode_property_value_general_category_from_str");
-        property_from_str_fn
-            .arg("s", "&str")
-            .ret("Option<UnicodePropertyValueGeneralCategory>")
-            .vis("pub")
-            .line("use UnicodePropertyValueGeneralCategory::*;");
-        let mut property_from_str_fn_match_block = Block::new("match s");
+        let mut names = Vec::new();
 
         for (alias0, alias1, orig_name, name) in GENERAL_CATEGORY_VALUES {
             let mut codepoints = Vec::new();
@@ -63,14 +56,7 @@ impl GenUnicode {
                 orig_name.to_lowercase()
             ));
 
-            property_from_str_fn_match_block.line(if alias0.is_empty() {
-                format!("\"{}\" | \"{}\" => Some({}),", alias1, orig_name, name)
-            } else {
-                format!(
-                    "\"{}\" | \"{}\" | \"{}\" => Some({}),",
-                    alias0, alias1, orig_name, name
-                )
-            });
+            names.extend([*alias0, *alias1, *orig_name].map(|key| (key, *name)));
         }
 
         for (alias0, alias1, orig_name, name, _, alias1_names) in GENERAL_CATEGORY_VALUES_DERIVED {
@@ -110,25 +96,19 @@ impl GenUnicode {
                 orig_name.to_lowercase()
             ));
 
-            property_from_str_fn_match_block.line(if alias0.is_empty() {
-                format!("\"{}\" | \"{}\" => Some({}),", alias1, orig_name, name)
-            } else {
-                format!(
-                    "\"{}\" | \"{}\" | \"{}\" => Some({}),",
-                    alias0, alias1, orig_name, name
-                )
-            });
+            names.extend([*alias0, *alias1, *orig_name].map(|key| (key, *name)));
         }
 
         as_ranges_fn.push_block(as_ranges_fn_match_block);
 
-        property_from_str_fn_match_block.line("_ => None,");
-        property_from_str_fn.push_block(property_from_str_fn_match_block);
-
         self.scope
             .push_fn(as_ranges_fn)
             .push_enum(property_enum)
-            .push_fn(property_from_str_fn);
+            .push_fn(crate::name_lookup(
+                "unicode_property_value_general_category_from_str",
+                "UnicodePropertyValueGeneralCategory",
+                names,
+            ));
     }
 
     pub(crate) fn generate_general_category_tests(&mut self) {

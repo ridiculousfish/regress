@@ -147,27 +147,14 @@ impl GenUnicode {
             .line("use UnicodePropertyValueScript::*;");
         let mut as_ranges_fn_scx_match_block = Block::new("match value");
 
-        let mut property_from_str_fn = Function::new("unicode_property_value_script_from_str");
-        property_from_str_fn
-            .arg("s", "&str")
-            .ret("Option<UnicodePropertyValueScript>")
-            .vis("pub(crate)")
-            .line("use UnicodePropertyValueScript::*;");
-        let mut property_from_str_fn_match_block = Block::new("match s");
+        let mut names = Vec::new();
 
         for script in &scripts {
             property_enum.new_variant(&script.enum_name);
 
-            property_from_str_fn_match_block.line(format!(
-                "{} => Some({}),",
-                script
-                    .names
-                    .iter()
-                    .map(|s| format!("\"{}\"", s))
-                    .collect::<Vec<_>>()
-                    .join("| "),
-                script.enum_name,
-            ));
+            for name in &script.names {
+                names.push((name.as_str(), script.enum_name.as_str()));
+            }
 
             self.scope.raw(format_interval_table(
                 &script.codepoints_sc_name,
@@ -220,14 +207,15 @@ impl GenUnicode {
             }
         }
 
-        property_from_str_fn_match_block.line("_ => None,");
-        property_from_str_fn.push_block(property_from_str_fn_match_block);
-
         as_ranges_fn_sc.push_block(as_ranges_fn_sc_match_block);
         as_ranges_fn_scx.push_block(as_ranges_fn_scx_match_block);
 
         self.scope.push_enum(property_enum);
-        self.scope.push_fn(property_from_str_fn);
+        self.scope.push_fn(crate::name_lookup(
+            "unicode_property_value_script_from_str",
+            "UnicodePropertyValueScript",
+            names,
+        ));
         self.scope.push_fn(as_ranges_fn_sc);
         self.scope.push_fn(as_ranges_fn_scx);
 

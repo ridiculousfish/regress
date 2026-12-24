@@ -18,13 +18,7 @@ impl GenUnicode {
             .line("use UnicodePropertyBinary::*;");
         let mut as_ranges_fn_match_block = Block::new("match value");
 
-        let mut property_from_str_fn = Function::new("unicode_property_binary_from_str");
-        property_from_str_fn
-            .arg("s", "&str")
-            .ret("Option<UnicodePropertyBinary>")
-            .vis("pub")
-            .line("use UnicodePropertyBinary::*;");
-        let mut property_from_str_fn_match_block = Block::new("match s");
+        let mut names = Vec::new();
 
         for (alias, orig_name, name, ucd_file) in BINARY_PROPERTIES {
             let mut codepoints = ucd_file.chars(orig_name, self);
@@ -55,11 +49,7 @@ impl GenUnicode {
                 orig_name.to_lowercase()
             ));
 
-            property_from_str_fn_match_block.line(if alias.is_empty() {
-                format!("\"{}\" => Some({}),", orig_name, name)
-            } else {
-                format!("\"{}\" | \"{}\" => Some({}),", alias, orig_name, name)
-            });
+            names.extend([*alias, *orig_name].map(|key| (key, *name)));
         }
 
         // These are special ranges that are not in the UCD files
@@ -121,19 +111,18 @@ impl GenUnicode {
         as_ranges_fn_match_block.line("Any => any_ranges(),");
         as_ranges_fn_match_block.line("Assigned => assigned_ranges(),");
 
-        property_from_str_fn_match_block.line("\"ASCII\" => Some(Ascii),");
-        property_from_str_fn_match_block.line("\"Any\" => Some(Any),");
-        property_from_str_fn_match_block.line("\"Assigned\" => Some(Assigned),");
+        names.extend([("ASCII", "Ascii"), ("Any", "Any"), ("Assigned", "Assigned")]);
 
         as_ranges_fn.push_block(as_ranges_fn_match_block);
-
-        property_from_str_fn_match_block.line("_ => None,");
-        property_from_str_fn.push_block(property_from_str_fn_match_block);
 
         self.scope
             .push_fn(as_ranges_fn)
             .push_enum(property_enum)
-            .push_fn(property_from_str_fn);
+            .push_fn(crate::name_lookup(
+                "unicode_property_binary_from_str",
+                "UnicodePropertyBinary",
+                names,
+            ));
     }
 
     pub(crate) fn generate_binary_properties_tests(&mut self) {
