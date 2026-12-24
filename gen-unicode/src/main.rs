@@ -1,4 +1,4 @@
-use codegen::Scope;
+use codegen::{Function, Scope};
 use std::{fs::OpenOptions, io::Write};
 use ucd_parse::{
     CaseFold, Codepoints, CoreProperty, DerivedNormalizationProperty, EmojiProperty, Property,
@@ -105,6 +105,7 @@ fn main() {
     r#gen.scope.import("crate::unicode", "FoldRange");
     r#gen.scope.import("crate::codepointset", "CodePointSet");
     r#gen.scope.import("crate::codepointset", "Interval");
+    r#gen.scope.import("crate::packed_names", "lookup_name");
     r#gen.scope.import("crate::property_map", "PropertyMap");
     r#gen.scope.import("crate::sequences", "Ends");
     r#gen.scope.import("crate::sequences", "SequenceRange");
@@ -150,6 +151,33 @@ fn main() {
         .arg(file_tests_path)
         .output()
         .expect("Failed to run 'cargo fmt' on tests file");
+}
+
+/// Group names by byte length so we only need one count per length.
+fn name_lookup(function: &str, ty: &str, mut names: Vec<(&str, &str)>) -> Function {
+    names.retain(|(name, _)| !name.is_empty());
+    names.sort_unstable_by_key(|&(name, _)| (name.len(), name));
+    assert!(
+        names.windows(2).all(|w| w[0].0 != w[1].0),
+        "duplicate name in {ty}"
+    );
+
+    let mut counts = vec![0; names.last().unwrap().0.len() + 1];
+    for (name, _) in &names {
+        counts[name.len()] += 1;
+    }
+    let mut f = Function::new(function);
+    f.vis("pub(crate)")
+        .arg("s", "&str")
+        .ret(format!("Option<{ty}>"))
+        .line(format!("use {ty}::*;"))
+        .line(format!("const COUNTS: &[u8] = &{counts:?};"))
+        .line("lookup_name!(s, COUNTS,");
+    for (name, variant) in names {
+        f.line(format!("    ({name:?}, {variant}),"));
+    }
+    f.line(")");
+    f
 }
 
 /// Merge sorted code point ranges into a minimal set of disjoint, non-abutting ranges.

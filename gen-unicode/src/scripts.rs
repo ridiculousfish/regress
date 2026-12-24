@@ -1,5 +1,5 @@
 use crate::{GenUnicode, codepoints_to_range, hex, merge_sorted_ranges, remove_codepoints};
-use codegen::{Block, Enum, Function};
+use codegen::{Enum, Function};
 
 struct Script {
     long: String,
@@ -132,29 +132,16 @@ impl GenUnicode {
             .derive("Clone")
             .derive("Copy");
 
-        let mut property_from_str_fn = Function::new("unicode_property_value_script_from_str");
-        property_from_str_fn
-            .arg("s", "&str")
-            .ret("Option<UnicodePropertyValueScript>")
-            .vis("pub(crate)")
-            .line("use UnicodePropertyValueScript::*;");
-        let mut property_from_str_fn_match_block = Block::new("match s");
+        let mut names = Vec::new();
 
         // Each script has two numbers in the map: twice its enum discriminant
         // for Script, and the next one for Script_Extensions.
         for script in &scripts {
             property_enum.new_variant(&script.enum_name);
 
-            property_from_str_fn_match_block.line(format!(
-                "{} => Some({}),",
-                script
-                    .names
-                    .iter()
-                    .map(|s| format!("\"{}\"", s))
-                    .collect::<Vec<_>>()
-                    .join("| "),
-                script.enum_name,
-            ));
+            for name in &script.names {
+                names.push((name.as_str(), script.enum_name.as_str()));
+            }
 
             self.script_intervals.push((
                 script.codepoints_sc_name.clone(),
@@ -189,11 +176,12 @@ impl GenUnicode {
             .ret("CodePointSet")
             .line("SCRIPT_MAP.code_points(2 * (value as u16) + 1)");
 
-        property_from_str_fn_match_block.line("_ => None,");
-        property_from_str_fn.push_block(property_from_str_fn_match_block);
-
         self.scope.push_enum(property_enum);
-        self.scope.push_fn(property_from_str_fn);
+        self.scope.push_fn(crate::name_lookup(
+            "unicode_property_value_script_from_str",
+            "UnicodePropertyValueScript",
+            names,
+        ));
         self.scope.push_fn(code_points_fn_sc);
         self.scope.push_fn(code_points_fn_scx);
 

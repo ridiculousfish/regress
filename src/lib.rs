@@ -179,6 +179,7 @@ mod ir;
 mod literal;
 mod matchers;
 mod optimizer;
+mod packed_names;
 mod parse;
 mod position;
 mod property_map;

@@ -12,13 +12,7 @@ impl GenUnicode {
             .derive("Clone")
             .derive("Copy");
 
-        let mut property_from_str_fn = Function::new("unicode_property_binary_from_str");
-        property_from_str_fn
-            .arg("s", "&str")
-            .ret("Option<UnicodePropertyBinary>")
-            .vis("pub")
-            .line("use UnicodePropertyBinary::*;");
-        let mut property_from_str_fn_match_block = Block::new("match s");
+        let mut names = Vec::new();
         let mut intervals: HashMap<&str, Vec<(u32, u32)>> = HashMap::new();
 
         for (alias, orig_name, name, ucd_file) in BINARY_PROPERTIES {
@@ -30,7 +24,7 @@ impl GenUnicode {
             // A property's number in the map is its enum discriminant. A
             // union of other properties keeps its number but is stored in no
             // class.
-            assert_eq!(self.property_intervals.len(), intervals.len());
+            assert_eq!(self.property_intervals.len(), names.len() / 2);
             let stored = if UNIONS.iter().any(|(union, _, _)| union == name) {
                 Vec::new()
             } else {
@@ -42,11 +36,7 @@ impl GenUnicode {
 
             property_enum.new_variant(*name);
 
-            property_from_str_fn_match_block.line(if alias.is_empty() {
-                format!("\"{}\" => Some({}),", orig_name, name)
-            } else {
-                format!("\"{}\" | \"{}\" => Some({}),", alias, orig_name, name)
-            });
+            names.extend([*alias, *orig_name].map(|key| (key, *name)));
         }
 
         // These are special ranges that are not in the UCD files
@@ -54,9 +44,7 @@ impl GenUnicode {
         property_enum.new_variant("Any");
         property_enum.new_variant("Assigned");
 
-        property_from_str_fn_match_block.line("\"ASCII\" => Some(Ascii),");
-        property_from_str_fn_match_block.line("\"Any\" => Some(Any),");
-        property_from_str_fn_match_block.line("\"Assigned\" => Some(Assigned),");
+        names.extend([("ASCII", "Ascii"), ("Any", "Any"), ("Assigned", "Assigned")]);
 
         let mut code_points_fn = Function::new("binary_property_code_points");
         code_points_fn
@@ -114,13 +102,14 @@ impl GenUnicode {
             .line("_ => PROPERTY_MAP.code_points(value as u16),");
         code_points_fn.push_block(match_block);
 
-        property_from_str_fn_match_block.line("_ => None,");
-        property_from_str_fn.push_block(property_from_str_fn_match_block);
-
         self.scope
             .push_fn(code_points_fn)
             .push_enum(property_enum)
-            .push_fn(property_from_str_fn);
+            .push_fn(crate::name_lookup(
+                "unicode_property_binary_from_str",
+                "UnicodePropertyBinary",
+                names,
+            ));
     }
 
     pub(crate) fn generate_binary_properties_tests(&mut self) {
