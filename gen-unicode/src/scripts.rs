@@ -1,5 +1,6 @@
 use crate::{
-    GenUnicode, codepoints_to_range, format_interval_table, merge_sorted_ranges, remove_codepoints,
+    GenUnicode, codepoints_to_range, format_interval_table, hex, merge_sorted_ranges,
+    remove_codepoints,
 };
 use codegen::{Block, Enum, Function};
 
@@ -134,7 +135,7 @@ impl GenUnicode {
         as_ranges_fn_sc
             .vis("pub(crate)")
             .arg("value", "&UnicodePropertyValueScript")
-            .ret("&'static [Interval]")
+            .ret("PackedIntervals")
             .line("use UnicodePropertyValueScript::*;");
         let mut as_ranges_fn_sc_match_block = Block::new("match value");
 
@@ -142,31 +143,18 @@ impl GenUnicode {
         as_ranges_fn_scx
             .vis("pub(crate)")
             .arg("value", "&UnicodePropertyValueScript")
-            .ret("&'static [Interval]")
+            .ret("PackedIntervals")
             .line("use UnicodePropertyValueScript::*;");
         let mut as_ranges_fn_scx_match_block = Block::new("match value");
 
-        let mut property_from_str_fn = Function::new("unicode_property_value_script_from_str");
-        property_from_str_fn
-            .arg("s", "&str")
-            .ret("Option<UnicodePropertyValueScript>")
-            .vis("pub(crate)")
-            .line("use UnicodePropertyValueScript::*;");
-        let mut property_from_str_fn_match_block = Block::new("match s");
+        let mut names = Vec::new();
 
         for script in &scripts {
             property_enum.new_variant(&script.enum_name);
 
-            property_from_str_fn_match_block.line(format!(
-                "{} => Some({}),",
-                script
-                    .names
-                    .iter()
-                    .map(|s| format!("\"{}\"", s))
-                    .collect::<Vec<_>>()
-                    .join("| "),
-                script.enum_name,
-            ));
+            for name in &script.names {
+                names.push((name.as_str(), script.enum_name.as_str()));
+            }
 
             self.scope.raw(format_interval_table(
                 &script.codepoints_sc_name,
@@ -174,13 +162,13 @@ impl GenUnicode {
             ));
 
             as_ranges_fn_sc_match_block.line(format!(
-                "{} => &{},",
+                "{} => {},",
                 script.enum_name, script.codepoints_sc_name
             ));
 
             if script.codepoints_scx.is_empty() {
                 as_ranges_fn_scx_match_block.line(format!(
-                    "{} => &{},",
+                    "{} => {},",
                     script.enum_name, script.codepoints_sc_name
                 ));
 
@@ -198,7 +186,7 @@ impl GenUnicode {
                 ));
 
                 as_ranges_fn_scx_match_block.line(format!(
-                    "{} => &{},",
+                    "{} => {},",
                     script.enum_name, script.codepoints_scx_name
                 ));
             } else {
@@ -213,20 +201,21 @@ impl GenUnicode {
                 ));
 
                 as_ranges_fn_scx_match_block.line(format!(
-                    "{} => &{},",
+                    "{} => {},",
                     script.enum_name, script.codepoints_scx_name
                 ));
             }
         }
 
-        property_from_str_fn_match_block.line("_ => None,");
-        property_from_str_fn.push_block(property_from_str_fn_match_block);
-
         as_ranges_fn_sc.push_block(as_ranges_fn_sc_match_block);
         as_ranges_fn_scx.push_block(as_ranges_fn_scx_match_block);
 
         self.scope.push_enum(property_enum);
-        self.scope.push_fn(property_from_str_fn);
+        self.scope.push_fn(crate::name_lookup(
+            "unicode_property_value_script_from_str",
+            "UnicodePropertyValueScript",
+            names,
+        ));
         self.scope.push_fn(as_ranges_fn_sc);
         self.scope.push_fn(as_ranges_fn_scx);
 
@@ -292,7 +281,7 @@ impl GenUnicode {
                     samples.len(),
                     samples
                         .iter()
-                        .map(|cp| cp.to_string())
+                        .map(|&cp| hex(cp))
                         .collect::<Vec<_>>()
                         .join(", ")
                 ));
@@ -314,7 +303,7 @@ impl GenUnicode {
                     test_codepoints.len(),
                     test_codepoints
                         .iter()
-                        .map(|(start, end)| format!("{}..={}", start, end))
+                        .map(|&(start, end)| format!("{}..={}", hex(start), hex(end)))
                         .collect::<Vec<String>>()
                         .join(", ")
                 ));

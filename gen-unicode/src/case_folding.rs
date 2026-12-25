@@ -1,4 +1,4 @@
-use crate::{DeltaBlock, FoldPair, GenUnicode};
+use crate::{DeltaBlock, FoldPair, GenUnicode, hex};
 use ucd_parse::CaseStatus;
 
 const ASCII_WORD_CHARS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_";
@@ -15,8 +15,8 @@ impl GenUnicode {
             // non-ASCII (>= 0x80) that folds to ASCII word char
             if orig >= 0x80 && ASCII_WORD_CHARS.contains(char::from_u32(folded).unwrap_or('\0')) {
                 arms.push(format!(
-                    "0x{:04X} => true, // folds to {:?}",
-                    orig,
+                    "{} => true, // folds to {:?}",
+                    hex(orig),
                     char::from_u32(folded).unwrap()
                 ));
             }
@@ -53,8 +53,8 @@ impl GenUnicode {
         let mut lines = Vec::new();
         for db in &delta_blocks {
             lines.push(format!(
-                "FoldRange::from({start:#04X}, {length}, {delta}, {modulo}),",
-                start = db.first().orig,
+                "FoldRange::from({start}, {length}, {delta}, {modulo}),",
+                start = hex(db.first().orig),
                 length = db.length(),
                 delta = db.delta(),
                 modulo = db.stride().unwrap_or(1),

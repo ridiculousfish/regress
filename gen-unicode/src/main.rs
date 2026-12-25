@@ -1,4 +1,4 @@
-use codegen::Scope;
+use codegen::{Function, Scope};
 use std::{fs::OpenOptions, io::Write};
 use ucd_parse::{
     CaseFold, Codepoints, CoreProperty, DerivedNormalizationProperty, EmojiProperty, Property,
@@ -16,12 +16,18 @@ mod string_properties;
 
 // Should match unicode.rs.
 const CODE_POINT_BITS: u32 = 20;
-const LENGTH_BITS: u32 = 32 - CODE_POINT_BITS;
+const CLIENT_BITS: u32 = 4;
+const LENGTH_BITS: u32 = 32 - CODE_POINT_BITS - CLIENT_BITS;
 
-// Our length is stored with a bias of -1, so no need to subtract 1.
+// The longest block a FoldRange holds. Its length is stored minus 1, so 8 bits hold up to 256.
 const MAX_LENGTH: u32 = 1 << LENGTH_BITS;
 
 const UCD_PATH: &str = "/tmp/ucd-17.0.0";
+
+/// Format a code point as Rust hex, like `0x00A9`, the way Unicode writes `U+00A9`.
+pub(crate) fn hex(cp: u32) -> String {
+    format!("0x{cp:04X}")
+}
 
 pub(crate) struct GenUnicode {
     pub(crate) scope: Scope,
@@ -90,7 +96,15 @@ fn main() {
         .expect("Failed to write to tests file");
 
     r#gen.scope.import("crate::unicode", "FoldRange");
-    r#gen.scope.import("crate::codepointset", "Interval");
+    r#gen
+        .scope
+        .import("crate::packed_intervals", "PackedIntervals");
+    r#gen
+        .scope
+        .import("crate::packed_intervals", "packed_intervals");
+    r#gen.scope.import("crate::packed_names", "PackedNames");
+    r#gen.scope.import("crate::sequences", "Ends");
+    r#gen.scope.import("crate::sequences", "SequenceRange");
 
     r#gen.generate_binary_properties();
     r#gen.generate_case_folds();
@@ -105,6 +119,7 @@ fn main() {
 
     r#gen.generate_binary_properties_tests();
     r#gen.generate_general_category_tests();
+    r#gen.generate_string_properties_tests();
 
     file_unicode_tables
         .write_all(r#gen.scope.to_string().as_bytes())
@@ -127,6 +142,32 @@ fn main() {
         .arg(file_tests_path)
         .output()
         .expect("Failed to run 'cargo fmt' on tests file");
+}
+
+/// Emit a sorted lookup table, skipping empty aliases.
+fn name_lookup(function: &str, ty: &str, mut names: Vec<(&str, &str)>) -> Function {
+    names.retain(|(name, _)| !name.is_empty());
+    names.sort_unstable();
+    assert!(
+        names.is_sorted_by(|a, b| a.0 < b.0),
+        "duplicate name in {ty}"
+    );
+
+    let count = names.len();
+    let bytes: usize = names.iter().map(|(name, _)| name.len()).sum();
+    let mut f = Function::new(function);
+    f.vis("pub(crate)")
+        .arg("s", "&str")
+        .ret(format!("Option<{ty}>"))
+        .line(format!("use {ty}::*;"))
+        .line(format!(
+            "const TABLE: PackedNames<{ty}, {count}, {bytes}> = PackedNames::new(["
+        ));
+    for (name, variant) in names {
+        f.line(format!("    ({name:?}, {variant}),"));
+    }
+    f.line("]);").line("TABLE.lookup(s)");
+    f
 }
 
 /// Merge sorted code point ranges into a minimal set of disjoint, non-abutting ranges.
@@ -238,7 +279,7 @@ impl DeltaBlock {
         if self.folds.is_empty() {
             // New block.
             true
-        } else if fp.orig - self.first().orig > MAX_LENGTH {
+        } else if fp.orig - self.first().orig >= MAX_LENGTH {
             // Length would be too big.
             false
         } else if self.delta() != fp.delta() {
@@ -260,7 +301,7 @@ impl DeltaBlock {
     }
 }
 
-/// Format code points
+/// Format sorted, disjoint code point ranges as a table of packed intervals.
 pub(crate) fn format_interval_table(name: &str, codepoints: &[(u32, u32)]) -> String {
     // Verify ranges are sorted and non-overlapping
     for window in codepoints.windows(2) {
@@ -275,14 +316,13 @@ pub(crate) fn format_interval_table(name: &str, codepoints: &[(u32, u32)]) -> St
     }
 
     format!(
-        "const {}: [Interval; {}] = [{}];",
+        "const {}: PackedIntervals = packed_intervals![{}];",
         name,
-        codepoints.len(),
         codepoints
             .iter()
-            .map(|(first, last)| format!("Interval::new({}, {}),", first, last))
+            .map(|&(first, last)| format!("({}, {})", hex(first), hex(last)))
             .collect::<Vec<String>>()
-            .join("")
+            .join(", ")
     )
 }
 
@@ -298,5 +338,20 @@ mod tests {
         ranges.sort();
         merge_sorted_ranges(&mut ranges);
         assert_eq!(ranges, vec![(1024, 1327)]);
+    }
+
+    #[test]
+    fn delta_block_grows_to_max_length() {
+        let fp = |orig| FoldPair {
+            orig,
+            folded: orig + 1,
+        };
+        let mut db = DeltaBlock::create(fp(0));
+        for orig in 1..MAX_LENGTH {
+            assert!(db.can_append(fp(orig)));
+            db.append(fp(orig));
+        }
+        assert_eq!(db.length(), MAX_LENGTH as usize);
+        assert!(!db.can_append(fp(MAX_LENGTH)));
     }
 }

@@ -2,7 +2,7 @@
 
 use crate::{
     api, charclasses,
-    codepointset::{CODE_POINT_MAX, CodePoint, CodePointSet, Interval, interval_contains},
+    codepointset::{CODE_POINT_MAX, CodePoint, CodePointSet, Interval},
     insn::MAX_CHAR_SET_LENGTH,
     ir,
     types::{
@@ -451,21 +451,18 @@ struct LookaroundParams {
 /// Represents an alternative path in a regex pattern.
 /// For example, in `/(?<a>x)|(?<a>y)/`, the two occurrences of 'a' are in different
 /// alternative paths (separated by |), so they don't conflict.
-/// Each element in the vector is (depth, alternative_index) where:
-/// - depth: parenthesis nesting level (0 = top level)
-/// - alternative_index: which alternative at that depth (0 = first, 1 = second after |, etc.)
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct AlternativePath {
-    /// Vector of (depth, alternative_index) pairs representing the path through alternatives
-    segments: Vec<(usize, usize)>,
+    /// Zero-based alternative index at each nesting depth, starting at the top level.
+    segments: Vec<usize>,
 }
 
 impl AlternativePath {
     /// Check if two alternative paths conflict (i.e., are in the same alternative branch).
     /// Two paths conflict if they share the same alternative indices at all common depth levels.
     /// Example:
-    ///   - [(0, 0)] and [(0, 0), (1, 0)] conflict (second is nested within first)
-    ///   - [(0, 0)] and [(0, 1)] don't conflict (different alternatives at depth 0)
+    ///   - `[0]` and `[0, 0]` conflict (second is nested within first)
+    ///   - `[0]` and `[1]` don't conflict (different alternatives at depth 0)
     fn conflicts_with(&self, other: &AlternativePath) -> bool {
         let min_len = self.segments.len().min(other.segments.len());
         self.segments[..min_len] == other.segments[..min_len]
@@ -1086,10 +1083,9 @@ where
                         self.consume(ec);
                         let negate = ec == 'P' as u32;
                         match self.try_consume_unicode_property_escape()? {
-                            PropertyEscapeKind::CharacterClass(s) => Ok(Some(ClassAtom::Range {
-                                iv: CodePointSet::from_sorted_disjoint_intervals(s.to_vec()),
-                                negate,
-                            })),
+                            PropertyEscapeKind::CharacterClass(iv) => {
+                                Ok(Some(ClassAtom::Range { iv, negate }))
+                            }
                             PropertyEscapeKind::StringSet(_) => error("Invalid property escape"),
                         }
                     }
@@ -1360,13 +1356,9 @@ where
                     0x70 /* p */ => {
                         self.consume('p');
                         match self.try_consume_unicode_property_escape()? {
-                            PropertyEscapeKind::CharacterClass(intervals) => {
-                                Ok(CharacterClassEscape(CodePointSet::from_sorted_disjoint_intervals(
-                                    intervals.to_vec(),
-                                )))
-                            }
+                            PropertyEscapeKind::CharacterClass(cps) => Ok(CharacterClassEscape(cps)),
                             PropertyEscapeKind::StringSet(strings) => {
-                                Ok(ClassStringDisjunction(ClassSetAlternativeStrings(strings.iter().map(|s| Box::from(*s)).collect()), true))
+                                Ok(ClassStringDisjunction(ClassSetAlternativeStrings(strings), true))
                             }
                         }
                     }
@@ -1374,10 +1366,7 @@ where
                     0x50 /* P */ => {
                         self.consume('P');
                         match self.try_consume_unicode_property_escape()? {
-                            PropertyEscapeKind::CharacterClass(s) => {
-                                let mut cps = CodePointSet::from_sorted_disjoint_intervals(
-                                    s.to_vec(),
-                                );
+                            PropertyEscapeKind::CharacterClass(mut cps) => {
                                 if self.flags.icase {
                                     cps = unicode::add_icase_code_points(cps, self.flags.unicode_or_unicode_sets());
                                 }
@@ -1724,8 +1713,7 @@ where
                 let negate = c == 'P' as u32;
                 let property_escape = self.try_consume_unicode_property_escape()?;
                 match property_escape {
-                    PropertyEscapeKind::CharacterClass(s) => {
-                        let mut cps = CodePointSet::from_sorted_disjoint_intervals(s.to_vec());
+                    PropertyEscapeKind::CharacterClass(mut cps) => {
                         if self.flags.icase {
                             // Per ES2024: apply SimpleCaseFolding to the property set first.
                             // For \P (inverted): complement before expansion so that case
@@ -1750,10 +1738,10 @@ where
                         }
                     }
                     PropertyEscapeKind::StringSet(_) if negate => error("Invalid character escape"),
-                    PropertyEscapeKind::StringSet(strings) => Ok(ir::Node::StringSet {
-                        alternatives: strings.iter().map(|s| Box::from(*s)).collect(),
-                        icase: self.flags.icase,
-                    }),
+                    // Longest first, as in a class.
+                    PropertyEscapeKind::StringSet(strings) => {
+                        Ok(ClassSetAlternativeStrings(strings).into_node(self.flags.icase))
+                    }
                 }
             }
 
@@ -1968,7 +1956,7 @@ where
                 }
             }
 
-            if interval_contains(id_start_ranges(), c.into()) || c == '$' || c == '_' {
+            if id_start_ranges().contains(c.into()) || c == '$' || c == '_' {
                 group_name.push(c);
             } else {
                 self.input = orig_input;
@@ -1997,7 +1985,7 @@ where
                     break;
                 }
 
-                if interval_contains(id_continue_ranges(), c.into()) || c == '$' || c == '_' || c == '\u{200C}' /* <ZWNJ> */ || c == '\u{200D}'
+                if id_continue_ranges().contains(c.into()) || c == '$' || c == '_' || c == '\u{200C}' /* <ZWNJ> */ || c == '\u{200D}'
                 /* <ZWJ> */
                 {
                     group_name.push(c);
@@ -2034,11 +2022,8 @@ where
     fn collect_named_group_locations(
         &mut self,
     ) -> Result<HashMap<String, Vec<AlternativePath>>, Error> {
-        // Track parenthesis depth and alternative index at each depth
-        let mut paren_depth: usize = 0;
-        // Map from depth to current alternative index at that depth
-        let mut alt_indices: HashMap<usize, usize> = HashMap::new();
-        alt_indices.insert(0, 0);
+        // Keep the top-level alternative on the stack even for unmatched ')'.
+        let mut alt_indices = vec![0usize];
 
         // Map from group name to all alternative paths where it appears
         let mut named_group_locations: HashMap<String, Vec<AlternativePath>> = HashMap::new();
@@ -2076,17 +2061,11 @@ where
                     }
 
                     if let Some(name) = group_name {
-                        // Build current alternative path from depth 0 to current depth.
-                        let mut segments = Vec::new();
-                        for d in 0..=paren_depth {
-                            segments.push((d, *alt_indices.get(&d).unwrap_or(&0)));
-                        }
-
-                        // Record this location.
-                        named_group_locations
-                            .entry(name.clone())
-                            .or_default()
-                            .push(AlternativePath { segments });
+                        named_group_locations.entry(name.clone()).or_default().push(
+                            AlternativePath {
+                                segments: alt_indices.clone(),
+                            },
+                        );
 
                         // Store all occurrences in named_group_indices.
                         self.named_group_indices
@@ -2104,21 +2083,12 @@ where
                             };
                     }
 
-                    // Entering a new group.
-                    paren_depth += 1;
-                    alt_indices.insert(paren_depth, 0);
+                    alt_indices.push(0);
                 }
-                ')' => {
-                    // Exiting a group
-                    if paren_depth > 0 {
-                        alt_indices.remove(&paren_depth);
-                        paren_depth -= 1;
-                    }
+                ')' if alt_indices.len() > 1 => {
+                    alt_indices.pop();
                 }
-                '|' => {
-                    // Moving to next alternative at current depth
-                    *alt_indices.entry(paren_depth).or_insert(0) += 1;
-                }
+                '|' => *alt_indices.last_mut().unwrap() += 1,
                 _ => {}
             }
         }

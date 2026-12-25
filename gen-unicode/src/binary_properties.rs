@@ -14,17 +14,11 @@ impl GenUnicode {
         as_ranges_fn
             .vis("pub(crate)")
             .arg("value", "&UnicodePropertyBinary")
-            .ret("&'static [Interval]")
+            .ret("PackedIntervals")
             .line("use UnicodePropertyBinary::*;");
         let mut as_ranges_fn_match_block = Block::new("match value");
 
-        let mut property_from_str_fn = Function::new("unicode_property_binary_from_str");
-        property_from_str_fn
-            .arg("s", "&str")
-            .ret("Option<UnicodePropertyBinary>")
-            .vis("pub")
-            .line("use UnicodePropertyBinary::*;");
-        let mut property_from_str_fn_match_block = Block::new("match s");
+        let mut names = Vec::new();
 
         for (alias, orig_name, name, ucd_file) in BINARY_PROPERTIES {
             let mut codepoints = ucd_file.chars(orig_name, self);
@@ -40,8 +34,8 @@ impl GenUnicode {
             self.scope
                 .new_fn(format!("{}_ranges", orig_name.to_lowercase()))
                 .vis("pub(crate)")
-                .ret("&'static [Interval]")
-                .line(format!("&{}", orig_name.to_uppercase()))
+                .ret("PackedIntervals")
+                .line(orig_name.to_uppercase())
                 .doc(format!(
                     "Return the code point ranges of the '{}' Unicode property.",
                     orig_name
@@ -55,11 +49,7 @@ impl GenUnicode {
                 orig_name.to_lowercase()
             ));
 
-            property_from_str_fn_match_block.line(if alias.is_empty() {
-                format!("\"{}\" => Some({}),", orig_name, name)
-            } else {
-                format!("\"{}\" | \"{}\" => Some({}),", alias, orig_name, name)
-            });
+            names.extend([*alias, *orig_name].map(|key| (key, *name)));
         }
 
         // These are special ranges that are not in the UCD files
@@ -68,23 +58,23 @@ impl GenUnicode {
         property_enum.new_variant("Assigned");
 
         self.scope
-            .raw("pub(crate) const ASCII: [Interval; 1] = [Interval::new(0, 127)];");
+            .raw(format_interval_table("ASCII", &[(0x0000, 0x007F)]));
 
         self.scope
             .new_fn("ascii_ranges")
             .vis("pub(crate)")
-            .ret("&'static [Interval]")
-            .line("&ASCII")
+            .ret("PackedIntervals")
+            .line("ASCII")
             .doc("Return the code point ranges of the 'ASCII' Unicode property.");
 
         self.scope
-            .raw("pub(crate) const ANY: [Interval; 1] = [Interval::new(0, 1114111)];");
+            .raw(format_interval_table("ANY", &[(0x0000, 0x10FFFF)]));
 
         self.scope
             .new_fn("any_ranges")
             .vis("pub(crate)")
-            .ret("&'static [Interval]")
-            .line("&ANY")
+            .ret("PackedIntervals")
+            .line("ANY")
             .doc("Return the code point ranges of the 'ANY' Unicode property.");
 
         let mut unassigned_codepoints = Vec::new();
@@ -113,27 +103,26 @@ impl GenUnicode {
         self.scope
             .new_fn("assigned_ranges")
             .vis("pub(crate)")
-            .ret("&'static [Interval]")
-            .line("&ASSIGNED")
+            .ret("PackedIntervals")
+            .line("ASSIGNED")
             .doc("Return the code point ranges of the 'ANY' Unicode property.");
 
         as_ranges_fn_match_block.line("Ascii => ascii_ranges(),");
         as_ranges_fn_match_block.line("Any => any_ranges(),");
         as_ranges_fn_match_block.line("Assigned => assigned_ranges(),");
 
-        property_from_str_fn_match_block.line("\"ASCII\" => Some(Ascii),");
-        property_from_str_fn_match_block.line("\"Any\" => Some(Any),");
-        property_from_str_fn_match_block.line("\"Assigned\" => Some(Assigned),");
+        names.extend([("ASCII", "Ascii"), ("Any", "Any"), ("Assigned", "Assigned")]);
 
         as_ranges_fn.push_block(as_ranges_fn_match_block);
-
-        property_from_str_fn_match_block.line("_ => None,");
-        property_from_str_fn.push_block(property_from_str_fn_match_block);
 
         self.scope
             .push_fn(as_ranges_fn)
             .push_enum(property_enum)
-            .push_fn(property_from_str_fn);
+            .push_fn(crate::name_lookup(
+                "unicode_property_binary_from_str",
+                "UnicodePropertyBinary",
+                names,
+            ));
     }
 
     pub(crate) fn generate_binary_properties_tests(&mut self) {

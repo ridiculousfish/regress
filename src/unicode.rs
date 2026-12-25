@@ -1,23 +1,30 @@
-use crate::codepointset::{CodePointSet, Interval};
+use crate::codepointset::{CodePoint, CodePointSet, Interval};
+use crate::sequences;
 use crate::unicodetables::{
     FOLDS, LEGACY_CANONICALIZE, binary_property_ranges, general_category_property_value_ranges,
-    script_extensions_value_ranges, script_value_ranges, string_property_sets,
+    script_extensions_value_ranges, script_value_ranges, string_property_sequences,
     unicode_property_binary_from_str, unicode_property_value_general_category_from_str,
-    unicode_property_value_script_from_str, unicode_string_property_from_str,
+    unicode_property_value_script_from_str,
 };
 use crate::util::SliceHelp;
 #[cfg(not(feature = "std"))]
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec::Vec};
 use core::cmp::Ordering;
 
-// CodePointRange packs a code point and a length together into a u32.
+// CodePointRange packs a code point, a length, and a few bits for its client into a u32.
 // We currently do not need to store any information about code points in plane 16 (U+100000),
-// which are private use, so we only need 20 bits of code point storage;
-// the remaining 12 can be the length.
+// which are private use, so we only need 20 bits of code point storage.
 // The length is stored with a bias of -1, so the last codepoint may be obtained by adding the "length" and the first code point.
+//
+// From high to low: the first code point, the client bits, the length.
+// Searches read the first and last code points at every step, so those take the
+// ends of the word, where they are cheapest to extract.
 const CODE_POINT_BITS: u32 = 20;
-const LENGTH_BITS: u32 = 32 - CODE_POINT_BITS;
+const CLIENT_BITS: u32 = 4;
+const LENGTH_BITS: u32 = 32 - CODE_POINT_BITS - CLIENT_BITS;
 
+/// A nonempty range of up to 256 code points, with 4 bits of storage whose
+/// meaning is up to the client.
 #[derive(Copy, Clone, Debug)]
 pub struct CodePointRange(u32);
 
@@ -30,11 +37,14 @@ macro_rules! const_assert_true {
 
 impl CodePointRange {
     #[inline(always)]
-    pub const fn from(start: u32, len: u32) -> Self {
+    pub const fn from(start: u32, len: u32, client: u8) -> Self {
         const_assert_true!(start < (1 << CODE_POINT_BITS));
         const_assert_true!(len > 0 && len <= (1 << LENGTH_BITS));
         const_assert_true!((start + len - 1) < ((1 << CODE_POINT_BITS) - 1));
-        CodePointRange((start << LENGTH_BITS) | (len - 1))
+        const_assert_true!((client as u32) < (1 << CLIENT_BITS));
+        CodePointRange(
+            (start << (CLIENT_BITS + LENGTH_BITS)) | ((client as u32) << LENGTH_BITS) | (len - 1),
+        )
     }
 
     #[inline(always)]
@@ -42,10 +52,16 @@ impl CodePointRange {
         self.0 & ((1 << LENGTH_BITS) - 1)
     }
 
+    // \return the bits stored for the client.
+    #[inline(always)]
+    pub const fn client_bits(self) -> u32 {
+        (self.0 >> LENGTH_BITS) & ((1 << CLIENT_BITS) - 1)
+    }
+
     // \return the first codepoint in the range.
     #[inline(always)]
     pub const fn first(self) -> u32 {
-        self.0 >> LENGTH_BITS
+        self.0 >> (CLIENT_BITS + LENGTH_BITS)
     }
 
     // \return the last codepoint in the range.
@@ -55,29 +71,22 @@ impl CodePointRange {
     }
 }
 
-// The "extra" field contains a predicate mask in the low bits and a signed delta amount in the high bits.
-// A code point only transforms if its difference from the range base is 0 once masked.
-const PREDICATE_MASK_BITS: u32 = 4;
-
 pub(crate) struct FoldRange {
-    /// The range of codepoints.
-    pub(crate) range: CodePointRange,
+    /// The range of codepoints. The client bits hold the predicate mask:
+    /// a code point only transforms if its difference from the range base is 0 once masked.
+    range: CodePointRange,
 
-    /// Combination of the signed delta amount and predicate mask.
-    pub(crate) extra: i32,
+    /// The signed amount added to a code point to transform it.
+    delta: i32,
 }
 
 impl FoldRange {
     #[inline(always)]
     pub const fn from(start: u32, length: u32, delta: i32, modulo: u8) -> Self {
         const_assert_true!(modulo.is_power_of_two());
-        let mask = (modulo - 1) as i32;
-        const_assert_true!(mask < (1 << PREDICATE_MASK_BITS));
-        const_assert_true!(((delta << PREDICATE_MASK_BITS) >> PREDICATE_MASK_BITS) == delta);
-        let extra = mask | (delta << PREDICATE_MASK_BITS);
         FoldRange {
-            range: CodePointRange::from(start, length),
-            extra,
+            range: CodePointRange::from(start, length, modulo - 1),
+            delta,
         }
     }
     #[inline(always)]
@@ -92,12 +101,12 @@ impl FoldRange {
 
     #[inline(always)]
     fn delta(&self) -> i32 {
-        self.extra >> PREDICATE_MASK_BITS
+        self.delta
     }
 
     #[inline(always)]
     fn predicate_mask(&self) -> u32 {
-        (self.extra as u32) & ((1 << PREDICATE_MASK_BITS) - 1)
+        self.range.client_bits()
     }
 
     fn add_delta(&self, cu: u32) -> u32 {
@@ -360,8 +369,8 @@ pub fn add_icase_code_points(mut input: CodePointSet, unicode: bool) -> CodePoin
 }
 
 pub(crate) enum PropertyEscapeKind {
-    CharacterClass(&'static [Interval]),
-    StringSet(&'static [&'static [u32]]),
+    CharacterClass(CodePointSet),
+    StringSet(Vec<Box<[CodePoint]>>),
 }
 
 #[derive(Debug, Copy, Clone)]
@@ -387,34 +396,31 @@ pub(crate) fn unicode_property_from_str(
     name: Option<UnicodePropertyName>,
     unicode_sets: bool,
 ) -> Option<PropertyEscapeKind> {
-    match name {
-        Some(UnicodePropertyName::GeneralCategory) => Some(PropertyEscapeKind::CharacterClass(
-            general_category_property_value_ranges(
-                &unicode_property_value_general_category_from_str(s)?,
-            ),
-        )),
-        Some(UnicodePropertyName::Script) => Some(PropertyEscapeKind::CharacterClass(
-            script_value_ranges(&unicode_property_value_script_from_str(s)?),
-        )),
-        Some(UnicodePropertyName::ScriptExtensions) => Some(PropertyEscapeKind::CharacterClass(
-            script_extensions_value_ranges(&unicode_property_value_script_from_str(s)?),
-        )),
+    let intervals = match name {
+        Some(UnicodePropertyName::GeneralCategory) => general_category_property_value_ranges(
+            &unicode_property_value_general_category_from_str(s)?,
+        ),
+        Some(UnicodePropertyName::Script) => {
+            script_value_ranges(&unicode_property_value_script_from_str(s)?)
+        }
+        Some(UnicodePropertyName::ScriptExtensions) => {
+            script_extensions_value_ranges(&unicode_property_value_script_from_str(s)?)
+        }
         None => {
             if let Some(value) = unicode_property_binary_from_str(s) {
-                return Some(PropertyEscapeKind::CharacterClass(binary_property_ranges(
-                    &value,
-                )));
-            }
-            if unicode_sets && let Some(value) = unicode_string_property_from_str(s) {
-                return Some(PropertyEscapeKind::StringSet(string_property_sets(&value)));
-            }
-            Some(PropertyEscapeKind::CharacterClass(
+                binary_property_ranges(&value)
+            } else if unicode_sets && let Some(table) = string_property_sequences(s) {
+                return Some(PropertyEscapeKind::StringSet(sequences::strings(table)));
+            } else {
                 general_category_property_value_ranges(
                     &unicode_property_value_general_category_from_str(s)?,
-                ),
-            ))
+                )
+            }
         }
-    }
+    };
+    Some(PropertyEscapeKind::CharacterClass(
+        CodePointSet::from_sorted_disjoint_intervals(intervals.iter().collect()),
+    ))
 }
 
 #[cfg(test)]
@@ -424,6 +430,20 @@ mod tests {
     use hashbrown::HashMap;
     #[cfg(feature = "std")]
     use std::collections::HashMap;
+
+    #[test]
+    fn code_point_range_packing() {
+        for start in [0, 1, 0x1F3FB, 0xF_FEFE] {
+            for len in [1, 2, 255, 256] {
+                for client in [0, 1, 15] {
+                    let range = CodePointRange::from(start, len, client);
+                    assert_eq!(range.first(), start);
+                    assert_eq!(range.last(), start + len - 1);
+                    assert_eq!(range.client_bits(), client as u32);
+                }
+            }
+        }
+    }
 
     // Map from folded char to the chars that folded to it.
     // If an entry is missing, it means either nothing folds to the char,
