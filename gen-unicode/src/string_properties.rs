@@ -1,4 +1,4 @@
-use crate::{GenUnicode, UCD_PATH, hex, merge_sorted_ranges};
+use crate::{CodePoint, GenUnicode, UCD_PATH, hex, merge_sorted_ranges};
 use codegen::{Block, Function};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
@@ -19,11 +19,14 @@ const RGI_EMOJI_PARTS: [&str; 6] = [
 ];
 
 /// A set of strings, each a list of code points.
-type Strings = BTreeSet<Vec<u32>>;
+type Strings = BTreeSet<Vec<CodePoint>>;
 
-/// A list of sorted sets of code points. Choosing one from each set, in order, gives a string.
+/// A sorted set of code points.
+type CodePoints = Vec<CodePoint>;
+
+/// A list of sets. Choosing one code point from each set, in order, gives a string.
 /// See sequences.rs for how these are stored.
-type Sequence = Vec<Vec<u32>>;
+type Sequence = Vec<CodePoints>;
 
 /// Combine strings into patterns that allow a set of code points at each position.
 ///
@@ -63,7 +66,7 @@ fn to_sequences(strings: &Strings) -> BTreeSet<Sequence> {
         //
         // Both keys have the same prefix a and the same compressed suffix [cd].
         // A sequence like ab[c] would have a different key and stay separate.
-        let mut merged: BTreeMap<Sequence, Vec<u32>> = BTreeMap::new();
+        let mut merged: BTreeMap<Sequence, CodePoints> = BTreeMap::new();
         for mut sequence in longer {
             let set = sequence.remove(position);
 
@@ -108,7 +111,7 @@ fn expand(sequence: &Sequence) -> Strings {
 
 /// Return the first and last code points of each range in a sequence,
 /// with the name of what the range ends.
-fn sequence_ranges(sequence: &Sequence) -> Vec<(u32, u32, &'static str)> {
+fn sequence_ranges(sequence: &Sequence) -> Vec<(CodePoint, CodePoint, &'static str)> {
     let mut result = Vec::new();
     for set in sequence {
         let mut ranges = set.iter().map(|&cp| (cp, cp)).collect();
@@ -209,8 +212,8 @@ impl GenUnicode {
 mod tests {
     use super::*;
 
-    fn code_points(s: &str) -> Vec<u32> {
-        s.chars().map(u32::from).collect()
+    fn code_points(s: &str) -> Vec<CodePoint> {
+        s.chars().map(CodePoint::from).collect()
     }
 
     // Each string in an expected pattern lists the choices at one position.
