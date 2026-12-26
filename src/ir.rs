@@ -1,6 +1,7 @@
 //! Intermediate representation for a regex
 
 use crate::api;
+use crate::codepointset::CodePointString;
 use crate::types::{BracketContents, CaptureGroupID, CaptureGroupName};
 #[cfg(not(feature = "std"))]
 use alloc::{boxed::Box, vec::Vec};
@@ -93,7 +94,7 @@ pub enum Node {
     /// A priority ordered list of alternative strings, each as a sequence of code points,
     /// and whether case-insensitive matching is enabled.
     StringSet {
-        alternatives: Vec<Box<[u32]>>,
+        alternatives: Vec<CodePointString>,
         icase: bool,
     },
 

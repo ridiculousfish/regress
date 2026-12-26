@@ -2,7 +2,9 @@
 
 use crate::{
     api, charclasses,
-    codepointset::{CODE_POINT_MAX, CodePoint, CodePointSet, Interval, interval_contains},
+    codepointset::{
+        CODE_POINT_MAX, CodePoint, CodePointSet, CodePointString, Interval, interval_contains,
+    },
     insn::MAX_CHAR_SET_LENGTH,
     ir,
     types::{
@@ -293,22 +295,22 @@ impl ClassSetOperand {
 
 /// A list of strings matching some property, for use in 'v' regular expressions.
 #[derive(Debug, Clone)]
-struct ClassSetAlternativeStrings(Vec<Box<[CodePoint]>>);
+struct ClassSetAlternativeStrings(Vec<CodePointString>);
 
 impl ClassSetAlternativeStrings {
     fn new() -> Self {
         ClassSetAlternativeStrings(Vec::new())
     }
 
-    fn extend(&mut self, other: impl IntoIterator<Item = Box<[CodePoint]>>) {
+    fn extend(&mut self, other: impl IntoIterator<Item = CodePointString>) {
         self.0.extend(other);
     }
 
-    fn intersect(&mut self, other: &[Box<[CodePoint]>]) {
+    fn intersect(&mut self, other: &[CodePointString]) {
         self.0.retain(|string| other.contains(string));
     }
 
-    fn remove(&mut self, other: &[Box<[CodePoint]>]) {
+    fn remove(&mut self, other: &[CodePointString]) {
         self.0.retain(|string| !other.contains(string));
     }
 
@@ -326,15 +328,15 @@ impl ClassSetAlternativeStrings {
 }
 
 impl core::ops::Deref for ClassSetAlternativeStrings {
-    type Target = [Box<[CodePoint]>];
+    type Target = [CodePointString];
     fn deref(&self) -> &Self::Target {
         &self.0
     }
 }
 
 impl IntoIterator for ClassSetAlternativeStrings {
-    type Item = Box<[CodePoint]>;
-    type IntoIter = <Vec<Box<[CodePoint]>> as IntoIterator>::IntoIter;
+    type Item = CodePointString;
+    type IntoIter = <Vec<CodePointString> as IntoIterator>::IntoIter;
     fn into_iter(self) -> Self::IntoIter {
         self.0.into_iter()
     }

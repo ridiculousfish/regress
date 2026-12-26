@@ -1,4 +1,4 @@
-use crate::codepointset::{CodePoint, CodePointSet, Interval};
+use crate::codepointset::{CodePointSet, CodePointString, Interval};
 use crate::sequences;
 use crate::unicodetables::{
     FOLDS, LEGACY_CANONICALIZE, binary_property_ranges, general_category_property_value_ranges,
@@ -8,7 +8,7 @@ use crate::unicodetables::{
 };
 use crate::util::SliceHelp;
 #[cfg(not(feature = "std"))]
-use alloc::{boxed::Box, vec::Vec};
+use alloc::vec::Vec;
 use core::cmp::Ordering;
 
 // CodePointRange packs a code point, a length, and a few bits for its client into a u32.
@@ -370,7 +370,7 @@ pub fn add_icase_code_points(mut input: CodePointSet, unicode: bool) -> CodePoin
 
 pub(crate) enum PropertyEscapeKind {
     CharacterClass(&'static [Interval]),
-    StringSet(Vec<Box<[CodePoint]>>),
+    StringSet(Vec<CodePointString>),
 }
 
 #[derive(Debug, Copy, Clone)]

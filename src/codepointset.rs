@@ -1,9 +1,12 @@
 use crate::util::SliceHelp;
 #[cfg(not(feature = "std"))]
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec::Vec};
 use core::cmp::{self, Ordering};
 
 pub type CodePoint = u32;
+
+/// A string of code points.
+pub(crate) type CodePointString = Box<[CodePoint]>;
 
 /// The maximum (inclusive) code point.
 pub const CODE_POINT_MAX: CodePoint = 0x10FFFF;

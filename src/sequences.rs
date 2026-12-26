@@ -15,7 +15,7 @@
 //! Choosing one code point from each set, in order, gives a string. The sequence
 //! above has sets of 3, 5, 1 and 1 code points, so it describes 15 strings.
 
-use crate::codepointset::CodePoint;
+use crate::codepointset::{CodePoint, CodePointString};
 use crate::unicode::CodePointRange;
 #[cfg(not(feature = "std"))]
 use alloc::{boxed::Box, vec::Vec};
@@ -59,17 +59,17 @@ impl SequenceRange {
 }
 
 /// Return the strings described by a table.
-pub(crate) fn strings(table: &[SequenceRange]) -> Vec<Box<[CodePoint]>> {
+pub(crate) fn strings(table: &[SequenceRange]) -> Vec<CodePointString> {
     // Given a SequenceRange, recursively construct all possible strings, adding the final ones to `result`.
     // 'prefix' is the code points added so far.
     fn expand_seq(
         seq: &[SequenceRange],
         prefix: &mut Vec<CodePoint>,
-        result: &mut Vec<Box<[CodePoint]>>,
+        result: &mut Vec<CodePointString>,
     ) {
         if seq.is_empty() {
             // Exhausted the sequence: the prefix is now the code point string.
-            result.push(Box::from(prefix.as_slice()));
+            result.push(CodePointString::from(prefix.as_slice()));
             return;
         }
 
