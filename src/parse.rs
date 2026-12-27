@@ -1599,22 +1599,13 @@ where
                 Ok(0x0)
             }
             // CharacterEscape :: HexEscapeSequence :: x HexDigit HexDigit
-            'x' => {
-                let orig_input = self.input.clone();
-                let hex_to_digit = |c: char| c.to_digit(16);
-                let x1 = self.next().and_then(char::from_u32).and_then(hex_to_digit);
-                let x2 = self.next().and_then(char::from_u32).and_then(hex_to_digit);
-                match (x1, x2) {
-                    (Some(x1), Some(x2)) => Ok(x1 * 16 + x2),
-                    // CharacterEscape :: IdentityEscape :: SourceCharacterIdentityEscape
-                    // Not a valid HexEscapeSequence. Restore the input.
-                    _ if !self.flags.unicode_or_unicode_sets() => {
-                        self.input = orig_input;
-                        Ok(c)
-                    }
-                    _ => error("Invalid character escape"),
-                }
-            }
+            'x' => match self.try_consume_hex_digits(2) {
+                Some(value) => Ok(value),
+                // CharacterEscape :: IdentityEscape :: SourceCharacterIdentityEscape
+                // Not a valid HexEscapeSequence. The input is left after the 'x'.
+                None if !self.flags.unicode_or_unicode_sets() => Ok(c),
+                None => error("Invalid character escape"),
+            },
             // CharacterEscape :: RegExpUnicodeEscapeSequence
             'u' => {
                 let braces = self.flags.unicode_or_unicode_sets();
@@ -1839,98 +1830,61 @@ where
         }
     }
 
+    /// Consume exactly two or four hex digits, leaving the input alone on failure.
+    fn try_consume_hex_digits(&mut self, count: usize) -> Option<u32> {
+        let mut input = self.input.clone();
+        let mut value = 0;
+        for _ in 0..count {
+            let c = input.next().and_then(char::from_u32)?;
+            let digit = c.to_digit(16)?;
+            value = value * 16 + digit;
+        }
+        self.input = input;
+        Some(value)
+    }
+
     /// Parse the rest of a `\u` escape. If \p braces, `\u{X..X}` is a code
     /// point escape, as in the spec's [+UnicodeMode]; without it, `{` is not
-    /// part of the escape.
-    #[allow(clippy::branches_sharing_code)]
+    /// part of the escape. Only Unicode mode and group names allow braces.
     fn try_escape_unicode_sequence(&mut self, braces: bool) -> Option<u32> {
-        let mut orig_input = self.input.clone();
-
         // Support \u{X..X} (Unicode CodePoint)
-        if braces && self.try_consume('{') {
-            let mut s = String::new();
+        if braces && self.peek() == Some('{' as u32) {
+            let mut input = self.input.clone();
+            input.next();
+            let mut value = 0;
             loop {
-                match self.next().and_then(char::from_u32) {
-                    Some('}') => break,
-                    Some(c) => s.push(c),
-                    None => {
-                        // Surrogates not supported in code point escapes.
-                        self.input = orig_input;
-                        return None;
-                    }
-                }
-            }
-
-            match u32::from_str_radix(&s, 16) {
-                Ok(u) => {
-                    if u > 0x10_FFFF {
-                        self.input = orig_input;
-                        None
-                    } else {
-                        Some(u)
-                    }
-                }
-                _ => {
-                    self.input = orig_input;
-                    None
-                }
-            }
-        } else {
-            // Hex4Digits
-            let mut s = String::new();
-            for _ in 0..4 {
-                if let Some(c) = self.next().and_then(char::from_u32) {
-                    s.push(c);
-                } else {
-                    // Surrogates are not hex digits.
-                    self.input = orig_input;
+                let c = input.next().and_then(char::from_u32)?;
+                let digit = c.to_digit(16)?;
+                value = value * 16 + digit;
+                // Check after each digit so even arbitrarily long escapes can't overflow.
+                if value > CODE_POINT_MAX {
                     return None;
                 }
-            }
-            match u16::from_str_radix(&s, 16) {
-                Ok(u) => {
-                    if (0xD800..=0xDBFF).contains(&u) {
-                        // Found a high surrogate. Try to parse a low surrogate next
-                        // to see if we can rebuild the original `char`
-
-                        // If that fails, back up to before the "\u".
-                        orig_input = self.input.clone();
-                        if !self.try_consume_str("\\u") {
-                            return Some(u as u32);
-                        }
-
-                        // A poor man's try block to handle the backtracking
-                        // in a single place instead of every time we want to return.
-                        // This allows us to use `?` within the inner block without returning
-                        // from the entire parent function.
-                        let result = (|| {
-                            let mut s = String::new();
-                            for _ in 0..4 {
-                                let c = self.next().and_then(char::from_u32)?;
-                                s.push(c);
-                            }
-
-                            let uu = u16::from_str_radix(&s, 16).ok()?;
-                            let ch = char::decode_utf16([u, uu]).next()?.ok()?;
-                            Some(u32::from(ch))
-                        })();
-
-                        result.or_else(|| {
-                            self.input = orig_input;
-                            Some(u as u32)
-                        })
-                    } else {
-                        // If `u` is not a surrogate or is a low surrogate we can directly return it,
-                        // since all paired low surrogates should have been handled above.
-                        Some(u as u32)
-                    }
-                }
-                _ => {
-                    self.input = orig_input;
-                    None
+                if input.next_if_eq(&('}' as u32)).is_some() {
+                    self.input = input;
+                    return Some(value);
                 }
             }
         }
+
+        // Hex4Digits
+        let high = self.try_consume_hex_digits(4)?;
+        if (0xD800..=0xDBFF).contains(&high) {
+            // Found a high surrogate. Try to parse a low surrogate next
+            // to see if we can rebuild the original `char`.
+            // A second escape belongs to this one only if it encodes a low surrogate.
+            let rest = self.input.clone();
+            if self.try_consume_str("\\u")
+                && let Some(low @ 0xDC00..=0xDFFF) = self.try_consume_hex_digits(4)
+            {
+                return Some(0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00));
+            }
+            // If that fails, back up to before the second "\u".
+            self.input = rest;
+        }
+        // If `high` is an unpaired surrogate or not a surrogate we can directly return it,
+        // since all paired low surrogates should have been handled above.
+        Some(high)
     }
 
     fn try_consume_named_capture_group_name(&mut self) -> Option<String> {
