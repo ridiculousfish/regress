@@ -366,8 +366,7 @@ pub(crate) fn is_id_continue(c: char) -> bool {
 mod tests {
     use super::*;
     #[cfg(not(feature = "std"))]
-    use hashbrown::HashMap;
-    #[cfg(feature = "std")]
+    extern crate std;
     use std::collections::HashMap;
 
     fn fold(c: u32) -> u32 {

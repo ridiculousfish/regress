@@ -103,6 +103,7 @@ impl<Position: PositionType> GroupData<Position> {
     }
 
     /// Reset the group to "not entered."
+    #[cfg(feature = "backend-pikevm")]
     pub fn reset(&mut self) {
         self.start = None;
         self.end = None;

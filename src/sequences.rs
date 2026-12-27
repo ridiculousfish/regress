@@ -18,7 +18,7 @@
 use crate::codepointset::{CodePoint, CodePointString};
 use crate::unicode::CodePointRange;
 #[cfg(not(feature = "std"))]
-use alloc::{boxed::Box, vec::Vec};
+use alloc::vec::Vec;
 use core::ops::RangeInclusive;
 
 /// The outermost thing that ends with a range. Ending a sequence also ends its last set.

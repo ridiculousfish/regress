@@ -21,7 +21,7 @@ default = ["backend-pikevm", "std"]
 std = ["memchr/std"]
 
 # Enables dependencies needed for `no_std` + `alloc` builds.
-alloc = ["dep:hashbrown", "memchr/alloc"]
+alloc = ["memchr/alloc"]
 
 # Enables the PikeVM backend.
 backend-pikevm = []
@@ -39,5 +39,4 @@ utf16 = []
 pattern = []
 
 [dependencies]
-hashbrown = { version = ">=0.16, <0.18", optional = true }
 memchr = { version = "2.4.0", default-features = false }
