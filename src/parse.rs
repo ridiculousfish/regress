@@ -1658,66 +1658,33 @@ where
 
         let orig_input = self.input.clone();
         let mut group_name = String::new();
-        // Group names accept \u{...} even without u, as in JS.
-        let braces = true;
-
-        if let Some(mut c) = self.next().and_then(char::from_u32) {
+        while let Some(mut c) = self.next().and_then(char::from_u32) {
             if c == '\\' && self.try_consume('u') {
-                if let Some(escaped) = self
-                    .try_escape_unicode_sequence(braces)
+                // Group names accept \u{...} even without u, as in JS.
+                let Some(escaped) = self
+                    .try_escape_unicode_sequence(true)
                     .and_then(char::from_u32)
-                {
-                    c = escaped;
-                } else {
-                    self.input = orig_input;
-                    return None;
-                }
-            }
-
-            if is_id_start(c) || c == '$' || c == '_' {
-                group_name.push(c);
-            } else {
-                self.input = orig_input;
-                return None;
-            }
-        } else {
-            self.input = orig_input;
-            return None;
-        }
-
-        loop {
-            if let Some(mut c) = self.next().and_then(char::from_u32) {
-                if c == '\\' && self.try_consume('u') {
-                    if let Some(escaped) = self
-                        .try_escape_unicode_sequence(braces)
-                        .and_then(char::from_u32)
-                    {
-                        c = escaped;
-                    } else {
-                        self.input = orig_input;
-                        return None;
-                    }
-                }
-
-                if c == '>' {
+                else {
                     break;
-                }
-
-                if is_id_continue(c) || c == '$' || c == '_' || c == '\u{200C}' /* <ZWNJ> */ || c == '\u{200D}'
-                /* <ZWJ> */
-                {
-                    group_name.push(c);
-                } else {
-                    self.input = orig_input;
-                    return None;
-                }
-            } else {
-                self.input = orig_input;
-                return None;
+                };
+                c = escaped;
             }
-        }
 
-        Some(group_name)
+            let valid = if group_name.is_empty() {
+                is_id_start(c) || c == '$' || c == '_'
+            } else if c == '>' {
+                return Some(group_name);
+            } else {
+                // U+200C is <ZWNJ> and U+200D is <ZWJ>.
+                is_id_continue(c) || matches!(c, '$' | '_' | '\u{200C}' | '\u{200D}')
+            };
+            if !valid {
+                break;
+            }
+            group_name.push(c);
+        }
+        self.input = orig_input;
+        None
     }
 
     // Quickly parse all capture groups.
