@@ -13,16 +13,13 @@ use crate::{
         self, PropertyEscapeKind, is_id_continue, is_id_start, unicode_property_from_str,
         unicode_property_name_from_str,
     },
-    util::to_char_sat,
+    util::{SliceHelp, to_char_sat},
 };
+#[cfg(not(feature = "std"))]
+use alloc::{boxed::Box, collections::BinaryHeap, string::String, vec::Vec};
 use core::{fmt, iter::Peekable, mem};
 #[cfg(feature = "std")]
-use std::collections::HashMap;
-#[cfg(all(not(feature = "std"), feature = "alloc"))]
-use {
-    alloc::{boxed::Box, string::String, vec::Vec},
-    hashbrown::HashMap,
-};
+use std::collections::BinaryHeap;
 
 /// Represents an error encountered during regex compilation.
 ///
@@ -316,10 +313,19 @@ struct LookaroundParams {
     backwards: bool,
 }
 
+/// Sorted by name, then by capture index so backreferences stay in source order.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct NamedCapture {
+    /// The name, with any escapes decoded. Groups in different alternatives may share it.
+    name: CaptureGroupName,
+    /// Zero-based index among all capture groups, named or not, in source order.
+    index: u32,
+}
+
 /// Represents an alternative path in a regex pattern.
 /// For example, in `/(?<a>x)|(?<a>y)/`, the two occurrences of 'a' are in different
 /// alternative paths (separated by |), so they don't conflict.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
 struct AlternativePath {
     /// Zero-based alternative index at each nesting depth, starting at the top level.
     segments: Vec<usize>,
@@ -357,10 +363,10 @@ where
     /// Maximum number of capturing groups.
     group_count_max: u32,
 
-    /// A map each from capture group name to corresponding group indices in order.
+    /// Sorted named captures.
     /// Note duplicate names may appear in distinct alternations, per the TC39 proposal.
     /// See <https://github.com/tc39/proposal-duplicate-named-capturing-groups>
-    named_group_indices: HashMap<CaptureGroupName, Vec<u32>>,
+    named_captures: Vec<NamedCapture>,
 
     /// Whether a lookbehind was encountered.
     has_lookbehind: bool,
@@ -1535,7 +1541,7 @@ where
             }
 
             // [+NamedCaptureGroups] k GroupName
-            'k' if self.flags.unicode_or_unicode_sets() || !self.named_group_indices.is_empty() => {
+            'k' if self.flags.unicode_or_unicode_sets() || !self.named_captures.is_empty() => {
                 // The sequence `\k` must be the start of a backreference to a named capture group.
                 // Note multiple capture groups may have the same name; we must map all of them to their indices.
                 self.consume('k');
@@ -1543,42 +1549,28 @@ where
                 let Some(group_name) = self.try_consume_named_capture_group_name() else {
                     return error("Invalid named backreference syntax");
                 };
-                // The group name must be the name of a previously defined capture group.
-                let Some(group_indices) = self.named_group_indices.get(&group_name) else {
-                    return error(format!(
+                // The group name must be the name of a capture group, which may be defined later.
+                let range = self
+                    .named_captures
+                    .equal_range_by(|g| g.name.cmp(&group_name));
+                let backref = |g: &NamedCapture| ir::Node::BackRef {
+                    group: g.index + 1, // Backreferences are 1-based.
+                    icase: self.flags.icase,
+                };
+                match &self.named_captures[range] {
+                    [] => error(format!(
                         "Backreference to invalid named capture group: {}",
                         group_name
-                    ));
-                };
-                // Note backreferences are 1-based.
-                let node = match group_indices.len() {
-                    0 => unreachable!("Should not have empty indices for group name"),
-                    1 => {
-                        // Common case of a backref matching a single group.
-                        ir::Node::BackRef {
-                            group: group_indices[0] + 1,
-                            icase: self.flags.icase,
-                        }
-                    }
-                    _ => {
-                        // Unusual case of multiple groups sharing a name. These groups are in
-                        // different alternatives, so at most one of them can participate. A
-                        // backreference to a group that did not participate matches the empty
-                        // string, so a concatenation of the backreferences matches exactly the
-                        // group that participated.
-                        let icase = self.flags.icase;
-                        make_cat(
-                            group_indices
-                                .iter()
-                                .map(|group_index| ir::Node::BackRef {
-                                    group: *group_index + 1,
-                                    icase,
-                                })
-                                .collect(),
-                        )
-                    }
-                };
-                Ok(node)
+                    )),
+                    // Common case of a backref matching a single group.
+                    [group] => Ok(backref(group)),
+                    // Unusual case of multiple groups sharing a name. These groups are in
+                    // different alternatives, so at most one of them can participate. A
+                    // backreference to a group that did not participate matches the empty
+                    // string, so a concatenation of the backreferences matches exactly the
+                    // group that participated.
+                    groups => Ok(make_cat(groups.iter().map(backref).collect())),
+                }
             }
 
             // [~NamedCaptureGroups] k GroupName
@@ -1688,30 +1680,16 @@ where
     }
 
     // Quickly parse all capture groups.
+    // Count captures and resolve names before parsing, for forward references.
     // Per TC39 proposal, duplicate named groups are allowed in different alternatives.
     fn parse_capture_groups(&mut self) -> Result<(), Error> {
         let orig_input = self.input.clone();
 
-        // Pass 1: Collect all named capture groups with their alternative paths
-        let named_group_locations = self.collect_named_group_locations()?;
+        // Pass 1: Collect all named capture groups and record which alternative path each appears in.
 
-        // Pass 2: Check for conflicts (duplicates in the same alternative path)
-        self.check_duplicate_conflicts(&named_group_locations)?;
-
-        self.input = orig_input;
-
-        Ok(())
-    }
-
-    /// Pass 1: Collect all named capture groups and record which alternative path each appears in.
-    fn collect_named_group_locations(
-        &mut self,
-    ) -> Result<HashMap<String, Vec<AlternativePath>>, Error> {
         // Keep the top-level alternative on the stack even for unmatched ')'.
         let mut alt_indices = vec![0usize];
-
-        // Map from group name to all alternative paths where it appears
-        let mut named_group_locations: HashMap<String, Vec<AlternativePath>> = HashMap::new();
+        let mut captures = Vec::new();
 
         // Whether the next character is escaped, and how many classes we're inside.
         // Classes only nest in unicode_sets (`v`) mode, e.g. `[[a][b]]`.
@@ -1746,17 +1724,15 @@ where
                     }
 
                     if let Some(name) = group_name {
-                        named_group_locations.entry(name.clone()).or_default().push(
+                        captures.push((
+                            NamedCapture {
+                                name,
+                                index: self.group_count_max,
+                            },
                             AlternativePath {
                                 segments: alt_indices.clone(),
                             },
-                        );
-
-                        // Store all occurrences in named_group_indices.
-                        self.named_group_indices
-                            .entry(name)
-                            .or_default()
-                            .push(self.group_count_max);
+                        ));
                     }
 
                     if is_capturing {
@@ -1778,27 +1754,28 @@ where
             }
         }
 
-        Ok(named_group_locations)
-    }
+        self.input = orig_input;
 
-    /// Pass 2: Check that named groups with the same name don't conflict.
-    /// Groups conflict if they appear in the same alternative path.
-    /// Per TC39 proposal, `/(?<a>x)|(?<a>y)/` is valid (different alternatives),
-    /// but `/(?<a>x)(?<a>y)/` is invalid (same alternative).
-    fn check_duplicate_conflicts(
-        &self,
-        named_group_locations: &HashMap<String, Vec<AlternativePath>>,
-    ) -> Result<(), Error> {
-        for paths in named_group_locations.values() {
-            // Check each pair of paths for this group name
-            for i in 0..paths.len() {
-                for j in (i + 1)..paths.len() {
-                    if paths[i].conflicts_with(&paths[j]) {
-                        return error("Duplicate capture group name");
-                    }
+        // Pass 2: Check that named groups with the same name don't conflict.
+        // Groups conflict if they appear in the same alternative path.
+        // Per TC39 proposal, `/(?<a>x)|(?<a>y)/` is valid (different alternatives),
+        // but `/(?<a>x)(?<a>y)/` is invalid (same alternative).
+        //
+        // Group equal names with an in-place heapsort, which links much
+        // less code than sort_unstable. Discard the paths after checking them.
+        let captures = BinaryHeap::from(captures).into_sorted_vec();
+        for groups in captures.chunk_by(|a, b| a.0.name == b.0.name) {
+            // Check each pair of paths for this group name.
+            for (i, (_, path)) in groups.iter().enumerate() {
+                if groups[..i]
+                    .iter()
+                    .any(|(_, prev)| path.conflicts_with(prev))
+                {
+                    return error("Duplicate capture group name");
                 }
             }
         }
+        self.named_captures = captures.into_iter().map(|(group, _)| group).collect();
         Ok(())
     }
 
@@ -1866,7 +1843,7 @@ where
         flags,
         loop_count: 0,
         group_count: 0,
-        named_group_indices: HashMap::new(),
+        named_captures: Vec::new(),
         group_count_max: 0,
         has_lookbehind: false,
         depth: 0,

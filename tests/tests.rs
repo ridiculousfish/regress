@@ -3138,6 +3138,18 @@ fn test_duplicate_named_groups() {
     test_with_configs(test_duplicate_named_groups_tc)
 }
 
+#[test]
+fn named_backrefs_keep_capture_indices() {
+    // Names sort differently from their capture indices. Include an
+    // unnamed group and two spellings of the same name.
+    test_with_configs(|tc| {
+        let re = tc.compile(r"^(?<z>Z)(x)(?:(?<a>A)|(?<\u0061>B))(?<m>M)\k<a>\k<m>\k<z>$");
+        re.test_succeeds("ZxAMAMZ");
+        re.test_succeeds("ZxBMBMZ");
+        re.test_fails("ZxBMAMZ");
+    });
+}
+
 // Test that duplicates in the SAME alternative are still rejected
 #[test]
 fn test_duplicate_named_groups_same_alternative_rejected() {
