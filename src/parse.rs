@@ -20,11 +20,7 @@ use core::{fmt, iter::Peekable, mem};
 use std::collections::HashMap;
 #[cfg(all(not(feature = "std"), feature = "alloc"))]
 use {
-    alloc::{
-        boxed::Box,
-        string::{String, ToString},
-        vec::Vec,
-    },
+    alloc::{boxed::Box, string::String, vec::Vec},
     hashbrown::HashMap,
 };
 
@@ -222,13 +218,9 @@ fn make_string_set(mut alternatives: Vec<CodePointString>, icase: bool) -> ir::N
     }
 }
 
-fn error<S, T>(text: S) -> Result<T, Error>
-where
-    S: ToString,
-{
-    Err(Error {
-        text: text.to_string(),
-    })
+#[cold]
+fn error<T>(text: impl Into<String>) -> Result<T, Error> {
+    Err(Error { text: text.into() })
 }
 
 fn make_cat(nodes: ir::NodeList) -> ir::Node {
@@ -394,11 +386,12 @@ where
         self.input.next_if_eq(&c.into()).is_some()
     }
 
-    /// If our contents begin with the string \p s, consume it from our contents
+    /// If our contents begin with the ASCII string \p s, consume it from our contents
     /// and return true. Otherwise return false.
-    fn try_consume_str(&mut self, s: &str) -> bool {
+    fn try_consume_ascii(&mut self, s: &str) -> bool {
+        debug_assert!(s.is_ascii());
         let mut cursor = self.input.clone();
-        for c1 in s.chars() {
+        for c1 in s.bytes() {
             if cursor.next() != Some(c1 as u32) {
                 return false;
             }
@@ -565,21 +558,21 @@ where
                 }
 
                 '(' => {
-                    if self.try_consume_str("(?=") {
+                    if self.try_consume_ascii("(?=") {
                         // Positive lookahead.
                         quantifier_allowed = !self.flags.unicode_or_unicode_sets();
                         result.push(self.consume_lookaround_assertion(LookaroundParams {
                             negate: false,
                             backwards: false,
                         })?);
-                    } else if self.try_consume_str("(?!") {
+                    } else if self.try_consume_ascii("(?!") {
                         // Negative lookahead.
                         quantifier_allowed = !self.flags.unicode_or_unicode_sets();
                         result.push(self.consume_lookaround_assertion(LookaroundParams {
                             negate: true,
                             backwards: false,
                         })?);
-                    } else if self.try_consume_str("(?<=") {
+                    } else if self.try_consume_ascii("(?<=") {
                         // Positive lookbehind.
                         quantifier_allowed = false;
                         self.has_lookbehind = true;
@@ -587,7 +580,7 @@ where
                             negate: false,
                             backwards: true,
                         })?);
-                    } else if self.try_consume_str("(?<!") {
+                    } else if self.try_consume_ascii("(?<!") {
                         // Negative lookbehind.
                         quantifier_allowed = false;
                         self.has_lookbehind = true;
@@ -595,7 +588,7 @@ where
                             negate: true,
                             backwards: true,
                         })?);
-                    } else if self.try_consume_str("(?:") {
+                    } else if self.try_consume_ascii("(?:") {
                         // Non-capturing group.
                         result.push(self.consume_disjunction()?);
                     } else if let Some(group) = self.try_consume_modifier_group()? {
@@ -611,7 +604,7 @@ where
 
                         // Maybe the capture group has a name!
                         let mut group_name = None;
-                        if self.try_consume_str("?") {
+                        if self.try_consume('?') {
                             group_name = self.try_consume_named_capture_group_name();
                             if group_name.is_none() {
                                 return error("Invalid token at named capture group identifier");
@@ -993,9 +986,9 @@ where
 
         // Only the first separator can select intersection or subtraction.
         // Every subsequent separator must be the same.
-        let separator = if self.try_consume_str("&&") {
+        let separator = if self.try_consume_ascii("&&") {
             Some('&')
-        } else if self.try_consume_str("--") {
+        } else if self.try_consume_ascii("--") {
             Some('-')
         } else {
             None
@@ -1645,7 +1638,7 @@ where
             // to see if we can rebuild the original `char`.
             // A second escape belongs to this one only if it encodes a low surrogate.
             let rest = self.input.clone();
-            if self.try_consume_str("\\u")
+            if self.try_consume_ascii("\\u")
                 && let Some(low @ 0xDC00..=0xDFFF) = self.try_consume_hex_digits(4)
             {
                 return Some(0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00));
@@ -1777,7 +1770,7 @@ where
                     // Determine whether we're a capturing group, and optionally the name.
                     let is_capturing;
                     let group_name;
-                    if self.try_consume_str("?") {
+                    if self.try_consume('?') {
                         group_name = self.try_consume_named_capture_group_name();
                         is_capturing = group_name.is_some(); // (?:, (?=, (?!, etc. are non-capturing.
                     } else {
