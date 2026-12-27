@@ -1103,152 +1103,84 @@ where
 
     // CharacterClass :: ClassContents :: ClassSetExpression
     fn consume_class_set_expression(&mut self) -> Result<ClassSet, Error> {
-        let mut result = ClassSet::new();
-
-        let first = match self.peek() {
-            Some(0x5D /* ] */) => {
-                self.consume(']');
-                return Ok(result);
-            }
-            Some(_) => self.consume_class_set_operand()?,
-            None => {
-                return error("Unbalanced class set bracket");
-            }
-        };
-
-        enum ClassSetOperator {
-            Union,
-            Intersection,
-            Subtraction,
+        let icase = self.flags.icase;
+        if self.try_consume(']') {
+            return Ok(ClassSet::new());
+        }
+        if self.peek().is_none() {
+            return error("Unbalanced class set bracket");
+        }
+        let mut operand = self.consume_class_set_operand()?;
+        if self.try_consume(']') {
+            let mut result = ClassSet::new();
+            result.union_operand(operand, icase);
+            return Ok(result);
         }
 
-        let op = match self.peek() {
-            Some(0x5D /* ] */) => {
-                self.consume(']');
-                result.union_operand(first, self.flags.icase);
+        // Only the first separator can select intersection or subtraction.
+        // Every subsequent separator must be the same.
+        let separator = if self.try_consume_str("&&") {
+            Some('&')
+        } else if self.try_consume_str("--") {
+            Some('-')
+        } else {
+            None
+        };
+        if let Some(sep) = separator {
+            let mut result = ClassSet::new();
+            result.union_operand(operand, icase);
+            loop {
+                let rhs = self.consume_class_set_operand()?;
+                if sep == '&' {
+                    result.intersect_operand(rhs, icase);
+                } else {
+                    result.subtract_operand(rhs, icase);
+                }
+                match self.next() {
+                    Some(0x5D /* ] */) => return Ok(result),
+                    Some(c) if c == sep as u32 => {
+                        if !self.try_consume(sep) {
+                            return error("Unbalanced class set bracket");
+                        }
+                    }
+                    Some(_) if sep == '&' => {
+                        return error("Unexpected character in class set intersection");
+                    }
+                    Some(_) => return error("Unexpected character in class set subtraction"),
+                    None => return error("Unbalanced class set bracket"),
+                }
+            }
+        }
+
+        // ClassUnion may include ranges.
+        let mut result = ClassSet::new();
+        loop {
+            if self.try_consume('-') {
+                let ClassSetOperand::ClassSetCharacter(first) = operand else {
+                    return error("Invalid class set range");
+                };
+                let ClassSetOperand::ClassSetCharacter(last) = self.consume_class_set_operand()?
+                else {
+                    return error("Invalid class set range");
+                };
+                if first > last {
+                    return error("Invalid class set range");
+                }
+                let mut cps = CodePointSet::new();
+                cps.add(Interval { first, last });
+                result
+                    .codepoints
+                    .add_set(ClassSet::expand_if_icase(cps, icase));
+            } else {
+                result.union_operand(operand, icase);
+            }
+            if self.try_consume(']') {
                 return Ok(result);
             }
-            Some(0x26 /* & */) if self.try_consume_str("&&") => {
-                result.union_operand(first.clone(), self.flags.icase);
-                ClassSetOperator::Intersection
-            }
-            Some(0x2D /* - */) => {
-                self.consume('-');
-                if self.peek() == Some(0x2D /* - */) {
-                    self.consume('-');
-                    result.union_operand(first.clone(), self.flags.icase);
-                    ClassSetOperator::Subtraction
-                } else {
-                    match first {
-                        ClassSetOperand::ClassSetCharacter(first) => {
-                            let ClassSetOperand::ClassSetCharacter(last) =
-                                self.consume_class_set_operand()?
-                            else {
-                                return error("Invalid class set range");
-                            };
-                            if first > last {
-                                return error("Invalid class set range");
-                            }
-                            let mut cps = CodePointSet::new();
-                            cps.add(Interval { first, last });
-                            if self.flags.icase {
-                                cps = unicode::add_icase_code_points(
-                                    cps,
-                                    self.flags.unicode_or_unicode_sets(),
-                                );
-                            }
-                            result.codepoints.add_set(cps);
-                        }
-                        _ => {
-                            return error("Invalid class set range");
-                        }
-                    };
-                    ClassSetOperator::Union
-                }
-            }
-            Some(_) => {
-                result.union_operand(first.clone(), self.flags.icase);
-                ClassSetOperator::Union
-            }
-            None => {
+            if self.peek().is_none() {
                 return error("Unbalanced class set bracket");
             }
-        };
-
-        match op {
-            ClassSetOperator::Union => {
-                loop {
-                    let operand = match self.peek() {
-                        Some(0x5D /* ] */) => {
-                            self.consume(']');
-                            return Ok(result);
-                        }
-                        Some(_) => self.consume_class_set_operand()?,
-                        None => return error("Unbalanced class set bracket"),
-                    };
-                    if self.peek() == Some(0x2D /* - */) {
-                        self.consume('-');
-                        match operand {
-                            ClassSetOperand::ClassSetCharacter(first) => {
-                                let ClassSetOperand::ClassSetCharacter(last) =
-                                    self.consume_class_set_operand()?
-                                else {
-                                    return error("Invalid class set range");
-                                };
-                                if first > last {
-                                    return error("Invalid class set range");
-                                }
-                                let mut cps = CodePointSet::new();
-                                cps.add(Interval { first, last });
-                                if self.flags.icase {
-                                    cps = unicode::add_icase_code_points(
-                                        cps,
-                                        self.flags.unicode_or_unicode_sets(),
-                                    );
-                                }
-                                result.codepoints.add_set(cps);
-                            }
-                            _ => {
-                                return error("Invalid class set range");
-                            }
-                        };
-                    } else {
-                        result.union_operand(operand, self.flags.icase);
-                    }
-                }
-            }
-            // ClassIntersection :: ClassSetOperand && [lookahead ≠ &]
-            ClassSetOperator::Intersection => {
-                loop {
-                    let operand = self.consume_class_set_operand()?;
-                    result.intersect_operand(operand, self.flags.icase);
-                    match self.next() {
-                        Some(0x5D /* ] */) => return Ok(result),
-                        Some(0x26 /* & */) => {}
-                        Some(_) => return error("Unexpected character in class set intersection"),
-                        _ => return error("Unbalanced class set bracket"),
-                    }
-                    if self.next() != Some(0x26 /* & */) {
-                        return error("Unbalanced class set bracket");
-                    }
-                }
-            }
-            // ClassSubtraction :: ClassSubtraction -- ClassSetOperand
-            ClassSetOperator::Subtraction => {
-                loop {
-                    let operand = self.consume_class_set_operand()?;
-                    result.subtract_operand(operand, self.flags.icase);
-                    match self.next() {
-                        Some(0x5D /* ] */) => return Ok(result),
-                        Some(0x2D /* - */) => {}
-                        Some(_) => return error("Unexpected character in class set subtraction"),
-                        _ => return error("Unbalanced class set bracket"),
-                    }
-                    if self.next() != Some(0x2D /* - */) {
-                        return error("Unbalanced class set bracket");
-                    }
-                }
-            }
+            operand = self.consume_class_set_operand()?;
         }
     }
 
