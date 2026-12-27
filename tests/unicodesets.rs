@@ -3172,6 +3172,21 @@ fn unicode_sets_qstring_icase() {
     });
 }
 
+#[test]
+fn unicode_sets_qstring_operations_icase() {
+    test_with_configs(|tc| {
+        // MaybeSimpleCaseFolding maps both operands to k before intersection.
+        // CharacterSetMatcher also canonicalizes the input, so K matches.
+        tc.test_match_succeeds(r"^[k&&\q{K|ab}]$", "vi", "K");
+        tc.test_match_fails(r"^[k--\q{K|ab}]$", "vi", "K");
+        tc.test_match_succeeds(r"^[\q{K}&&\q{K}]$", "vi", "k");
+        // Longer strings are compared by their folded spelling too.
+        tc.test_match_succeeds(r"^[\q{ab|c}&&\q{Ab}]$", "vi", "aB");
+        tc.test_match_fails(r"^[\q{ab|c}--\q{Ab}]$", "vi", "ab");
+        tc.test_match_fails(r"^[\q{ab|c}&&\q{Ab}]$", "v", "ab");
+    });
+}
+
 /// `v`-mode string-set alternatives are matched longest-first,
 /// regardless of the order in which they are written. So both `[\q{a|abc}]` and
 /// `[\q{abc|a}]` must match the full "abc", not just the leading "a".
