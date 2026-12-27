@@ -3180,7 +3180,11 @@ fn unicode_sets_qstring_longest_first() {
     test_with_configs(|tc| {
         assert_eq!(tc.compilef(r"[\q{a|abc}]", "v").match1f("abc"), "abc");
         assert_eq!(tc.compilef(r"[\q{abc|a}]", "v").match1f("abc"), "abc");
-        // Equal-length alternatives keep source-order priority.
+        assert_eq!(
+            tc.compilef(r"[\q{|ab|x|abcd|abc}]", "v").match1f("abcd"),
+            "abcd"
+        );
+        // Equal-length alternatives match in either order.
         assert_eq!(tc.compilef(r"[\q{ab|ba}]", "v").match1f("ab"), "ab");
     });
 }

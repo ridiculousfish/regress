@@ -314,10 +314,11 @@ impl ClassSetAlternativeStrings {
 
     fn into_node(self, icase: bool) -> ir::Node {
         // ClassSetAlternativeStrings are matched longest first.
-        // "iterating in descending order of length" per ES2027
+        // "iterating in descending order of length" per ES2027.
+        // At most one string of a given length can match at a position, up to
+        // case, so the order within a length is arbitrary.
         let mut alternatives = self.0;
-        #[allow(clippy::unnecessary_sort_by)]
-        alternatives.sort_by(|a, b| b.len().cmp(&a.len()));
+        alternatives.sort_unstable_by_key(|s| core::cmp::Reverse(s.len()));
         ir::Node::StringSet {
             alternatives,
             icase,
