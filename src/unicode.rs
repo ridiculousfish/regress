@@ -146,57 +146,22 @@ impl FoldRange {
     }
 }
 
+fn fold_table(unicode: bool) -> &'static [FoldRange] {
+    if unicode {
+        &FOLDS
+    } else {
+        &LEGACY_CANONICALIZE
+    }
+}
+
 /// Implements the `Canonicalize` method from the [spec].
 ///
 /// [spec]: https://tc39.es/ecma262/#sec-runtime-semantics-canonicalize-ch
 pub(crate) fn fold_code_point(cu: u32, unicode: bool) -> u32 {
-    if unicode {
-        return fold(cu);
-    }
-    canonicalize_legacy(cu)
-}
-
-pub fn fold(cu: u32) -> u32 {
-    let searched = FOLDS.binary_search_by(|fr| {
-        if fr.first() > cu {
-            Ordering::Greater
-        } else if fr.last() < cu {
-            Ordering::Less
-        } else {
-            Ordering::Equal
-        }
-    });
-    if let Ok(index) = searched {
-        let fr: &FoldRange = if cfg!(feature = "prohibit-unsafe") {
-            FOLDS.get(index).expect("Invalid index")
-        } else {
-            unsafe { FOLDS.get_unchecked(index) }
-        };
-        fr.apply(cu)
-    } else {
-        cu
-    }
-}
-
-fn canonicalize_legacy(cu: u32) -> u32 {
-    let searched = LEGACY_CANONICALIZE.binary_search_by(|fr| {
-        if fr.first() > cu {
-            Ordering::Greater
-        } else if fr.last() < cu {
-            Ordering::Less
-        } else {
-            Ordering::Equal
-        }
-    });
-    if let Ok(index) = searched {
-        let fr: &FoldRange = if cfg!(feature = "prohibit-unsafe") {
-            LEGACY_CANONICALIZE.get(index).expect("Invalid index")
-        } else {
-            unsafe { LEGACY_CANONICALIZE.get_unchecked(index) }
-        };
-        fr.apply(cu)
-    } else {
-        cu
+    let table = fold_table(unicode);
+    match table.binary_search_by(|fr| fr.transformed_from().compare(cu)) {
+        Ok(i) => table[i].apply(cu),
+        Err(_) => cu,
     }
 }
 
@@ -283,65 +248,27 @@ fn unfold_interval(table: &[FoldRange], iv: Interval, recv: &mut CodePointSet) {
     }
 }
 
-/// \return all the characters which fold to c's fold.
-/// This is a linear search across all ranges.
-/// The result always contains c.
-pub fn unfold_char(c: u32) -> Vec<u32> {
-    let mut res = vec![c];
-    let fcp = fold(c);
-    if fcp != c {
-        res.push(fcp);
-    }
-    // TODO: optimize ASCII case.
-    for tr in FOLDS.iter() {
-        if !tr.transformed_to().contains(fcp) {
-            continue;
-        }
-        for cp in tr.transformed_from().codepoints() {
-            // TODO: this can be optimized.
-            let tcp = tr.apply(cp);
-            if tcp == fcp {
-                res.push(cp);
-            }
-        }
-    }
-    res.sort_unstable();
-    res.dedup();
-    res
-}
-
-pub(crate) fn unfold_legacy_char(c: u32) -> Vec<u32> {
-    let mut res = vec![c];
-    let fcp = canonicalize_legacy(c);
-    if fcp != c {
-        res.push(fcp);
-    }
-    for tr in LEGACY_CANONICALIZE.iter() {
-        if !tr.transformed_to().contains(fcp) {
-            continue;
-        }
-        for cp in tr.transformed_from().codepoints() {
-            let tcp = tr.apply(cp);
-            if tcp == fcp {
-                res.push(cp);
-            }
-        }
-    }
-    res.sort_unstable();
-    res.dedup();
-    res
-}
-
-/// Expand `c` into the code points a literal `c` matches: just `c` itself when
-/// `!icase`, otherwise the unicode (full) or legacy (uppercase) unfold set.
+/// Expand a literal into the sorted set of code points it matches.
 pub(crate) fn expand_code_point(c: u32, icase: bool, unicode: bool) -> Vec<u32> {
     if !icase {
-        vec![c]
-    } else if unicode {
-        unfold_char(c)
-    } else {
-        unfold_legacy_char(c)
+        return vec![c];
     }
+    let folded = fold_code_point(c, unicode);
+    let mut result = Vec::with_capacity(crate::insn::MAX_CHAR_SET_LENGTH);
+    // Each range adds a constant delta, so at most one character in it can
+    // map to folded. The source ranges are disjoint and in ascending order.
+    for range in fold_table(unicode) {
+        if range.transformed_to().contains(folded) {
+            let source = (folded as i32 - range.delta()) as u32;
+            if source != folded && range.apply(source) == folded {
+                result.push(source);
+            }
+        }
+    }
+    // Folding is idempotent, so the folded character itself also matches.
+    let pos = result.partition_point(|&cp| cp < folded);
+    result.insert(pos, folded);
+    result
 }
 
 /// Add to \p input every character that matches one of its characters
@@ -350,11 +277,7 @@ pub(crate) fn expand_code_point(c: u32, icase: bool, unicode: bool) -> Vec<u32> 
 /// without it, by the legacy Canonicalize, which maps to uppercase but never
 /// from a non-ASCII character to an ASCII one.
 pub fn add_icase_code_points(mut input: CodePointSet, unicode: bool) -> CodePointSet {
-    let table: &[FoldRange] = if unicode {
-        &FOLDS
-    } else {
-        &LEGACY_CANONICALIZE
-    };
+    let table = fold_table(unicode);
     let mut folded = input.clone();
     for iv in input.intervals() {
         fold_interval(table, *iv, &mut folded)
@@ -447,6 +370,14 @@ mod tests {
     #[cfg(feature = "std")]
     use std::collections::HashMap;
 
+    fn fold(c: u32) -> u32 {
+        fold_code_point(c, true)
+    }
+
+    fn canonicalize_legacy(c: u32) -> u32 {
+        fold_code_point(c, false)
+    }
+
     #[test]
     fn code_point_range_packing() {
         for start in [0, 1, 0x1F3FB, 0xF_FEFE] {
@@ -536,7 +467,7 @@ mod tests {
     fn test_unfolds_refold() {
         for c in 0..=0x10FFFF {
             let fc = fold(c);
-            let unfolds = unfold_char(c);
+            let unfolds = expand_code_point(c, true, true);
             for uc in unfolds {
                 assert_eq!(fold(uc), fc);
             }
@@ -547,8 +478,7 @@ mod tests {
     fn test_unfold_chars() {
         let unfold_map = get_unfold_map();
         for c in 0..=0x10FFFF {
-            let mut unfolded = unfold_char(c);
-            unfolded.sort_unstable();
+            let unfolded = expand_code_point(c, true, true);
             let fc = fold(c);
             if let Some(expected) = unfold_map.get(&fc) {
                 // Explicit list of unfolds.
@@ -594,6 +524,7 @@ mod tests {
         // Every character in a nontrivial class, one at a time.
         for members in classes.values().filter(|m| m.len() > 1) {
             for &c in members {
+                assert_eq!(&expand_code_point(c, true, false), members, "{c:#x}");
                 assert_eq!(
                     add_icase_code_points(single(c), false),
                     expected(c, c),
