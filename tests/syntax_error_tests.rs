@@ -92,6 +92,9 @@ fn test_syntax_errors() {
 
     test_1_error(r"\2(a)", "Invalid character escape");
     test_1_error("(?q:abc)", "Invalid group modifier");
+    test_1_error("(?ii:abc)", "Invalid group modifier");
+    test_1_error("(?m-m:abc)", "Invalid group modifier");
+    test_1_error("(?s--i:abc)", "Invalid group modifier");
 }
 
 #[test]

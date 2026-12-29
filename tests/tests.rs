@@ -141,6 +141,12 @@ fn group_modifiers_tc(tc: TestConfig) {
     assert!(re.find("FOObar").is_some());
     assert!(re.find("FOOBAR").is_none());
 
+    // Each closing paren restores the enclosing group's flags.
+    let re = tc.compile(r"(?i-s:a(?s-i:b.)c)d");
+    re.test_succeeds("Ab\nCd");
+    re.test_fails("AB\nCd");
+    re.test_fails("Ab\nCD");
+
     let re = tc.compile(r"(?s:.)a");
     assert_eq!(re.match1f("\na"), "\na");
 

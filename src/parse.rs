@@ -672,87 +672,47 @@ where
     }
 
     fn try_consume_modifier_group(&mut self) -> Result<Option<ir::Node>, Error> {
-        let mut cursor = self.input.clone();
-        if cursor.next() != Some('(' as u32) {
+        let start = self.input.clone();
+        if !self.try_consume_ascii("(?") {
             return Ok(None);
         }
-        if cursor.next() != Some('?' as u32) {
-            return Ok(None);
-        }
-        let Some(mut current) = cursor.next() else {
-            return Ok(None);
-        };
-
-        if to_char_sat(current) == '<' {
+        // Leave named captures, and a trailing "(?", to the caller.
+        if self.peek().is_none_or(|c| c == '<' as u32) {
+            self.input = start;
             return Ok(None);
         }
 
+        let mut flags = self.flags;
         let mut seen_hyphen = false;
-        let mut saw_flag = false;
-        let mut icase_override: Option<bool> = None;
-        let mut multiline_override: Option<bool> = None;
-        let mut dot_all_override: Option<bool> = None;
-
-        loop {
-            let ch = to_char_sat(current);
-            match ch {
-                'i' | 'm' | 's' => {
-                    let value = !seen_hyphen;
-                    let target = match ch {
-                        'i' => &mut icase_override,
-                        'm' => &mut multiline_override,
-                        's' => &mut dot_all_override,
-                        _ => unreachable!(),
-                    };
-                    if target.is_some() {
-                        return error("Invalid group modifier");
-                    }
-                    *target = Some(value);
-                    saw_flag = true;
+        let mut seen_icase = false;
+        let mut seen_multiline = false;
+        let mut seen_dot_all = false;
+        while let Some(c) = self.next() {
+            match to_char_sat(c) {
+                'i' if !seen_icase => {
+                    seen_icase = true;
+                    flags.icase = !seen_hyphen;
                 }
-                '-' => {
-                    if seen_hyphen {
-                        return error("Invalid group modifier");
-                    }
-                    seen_hyphen = true;
+                'm' if !seen_multiline => {
+                    seen_multiline = true;
+                    flags.multiline = !seen_hyphen;
                 }
-                ':' => {
-                    if !saw_flag {
-                        return error("Invalid group modifier");
-                    }
-                    self.input = cursor;
-                    let mut new_flags = self.flags;
-                    if let Some(value) = icase_override {
-                        new_flags.icase = value;
-                    }
-                    if let Some(value) = multiline_override {
-                        new_flags.multiline = value;
-                    }
-                    if let Some(value) = dot_all_override {
-                        new_flags.dot_all = value;
-                    }
-                    let saved_flags = self.flags;
-                    self.flags = new_flags;
-                    let contents = match self.consume_disjunction() {
-                        Ok(node) => node,
-                        Err(err) => {
-                            self.flags = saved_flags;
-                            return Err(err);
-                        }
-                    };
-                    self.flags = saved_flags;
-                    return Ok(Some(contents));
+                's' if !seen_dot_all => {
+                    seen_dot_all = true;
+                    flags.dot_all = !seen_hyphen;
                 }
-                _ => {
-                    return error("Invalid group modifier");
+                '-' if !seen_hyphen => seen_hyphen = true,
+                ':' if seen_icase || seen_multiline || seen_dot_all => {
+                    let saved = mem::replace(&mut self.flags, flags);
+                    let result = self.consume_disjunction();
+                    self.flags = saved;
+                    return result.map(Some);
                 }
+                // Unknown, repeated or missing flags.
+                _ => break,
             }
-
-            current = match cursor.next() {
-                Some(next) => next,
-                None => return error("Invalid group modifier"),
-            };
         }
+        error("Invalid group modifier")
     }
 
     /// The six built-in character class escapes, inside or outside a bracket.
