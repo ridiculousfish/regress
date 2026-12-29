@@ -241,11 +241,6 @@ fn add_class_atom(bc: &mut BracketContents, atom: ClassAtom) {
     }
 }
 
-struct LookaroundParams {
-    negate: bool,
-    backwards: bool,
-}
-
 /// Sorted by name, then by capture index so backreferences stay in source order.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 struct NamedCapture {
@@ -536,68 +531,11 @@ where
                 }
 
                 '(' => {
-                    if self.try_consume_ascii("(?=") {
-                        // Positive lookahead.
-                        quantifier_allowed = !self.flags.unicode_or_unicode_sets();
-                        result.push(self.consume_lookaround_assertion(LookaroundParams {
-                            negate: false,
-                            backwards: false,
-                        })?);
-                    } else if self.try_consume_ascii("(?!") {
-                        // Negative lookahead.
-                        quantifier_allowed = !self.flags.unicode_or_unicode_sets();
-                        result.push(self.consume_lookaround_assertion(LookaroundParams {
-                            negate: true,
-                            backwards: false,
-                        })?);
-                    } else if self.try_consume_ascii("(?<=") {
-                        // Positive lookbehind.
-                        quantifier_allowed = false;
-                        self.has_lookbehind = true;
-                        result.push(self.consume_lookaround_assertion(LookaroundParams {
-                            negate: false,
-                            backwards: true,
-                        })?);
-                    } else if self.try_consume_ascii("(?<!") {
-                        // Negative lookbehind.
-                        quantifier_allowed = false;
-                        self.has_lookbehind = true;
-                        result.push(self.consume_lookaround_assertion(LookaroundParams {
-                            negate: true,
-                            backwards: true,
-                        })?);
-                    } else if self.try_consume_ascii("(?:") {
-                        // Non-capturing group.
-                        result.push(self.consume_disjunction()?);
-                    } else if let Some(group) = self.try_consume_modifier_group()? {
-                        result.push(group);
-                    } else {
-                        // Capturing group.
-                        self.consume('(');
-                        let group = self.group_count;
-                        if self.group_count as usize >= MAX_CAPTURE_GROUPS {
-                            return error("Capture group count limit exceeded");
-                        }
-                        self.group_count += 1;
-
-                        // Maybe the capture group has a name!
-                        let mut group_name = None;
-                        if self.try_consume('?') {
-                            group_name = self.try_consume_named_capture_group_name();
-                            if group_name.is_none() {
-                                return error("Invalid token at named capture group identifier");
-                            };
-                        }
-                        let contents = Box::new(self.consume_disjunction()?);
-                        result.push(ir::Node::CaptureGroup {
-                            id: group,
-                            contents,
-                            name: group_name,
-                        })
-                    }
+                    let group = self.consume_group(&mut quantifier_allowed)?;
                     if !self.try_consume(')') {
                         return error("Unbalanced parenthesis");
                     }
+                    result.push(group);
                 }
 
                 // CharacterClass :: ClassContents :: ClassSetExpression
@@ -671,17 +609,73 @@ where
         Ok(make_cat(result))
     }
 
-    fn try_consume_modifier_group(&mut self) -> Result<Option<ir::Node>, Error> {
-        let start = self.input.clone();
-        if !self.try_consume_ascii("(?") {
-            return Ok(None);
+    /// Parse a group of any kind. The next character must be the opening parenthesis.
+    /// Stop at the closing parenthesis, which the caller consumes.
+    fn consume_group(&mut self, quantifier_allowed: &mut bool) -> Result<ir::Node, Error> {
+        debug_assert_eq!(self.peek(), Some('(' as u32), "group must start with '('");
+        if self.try_consume_ascii("(?:") {
+            // Non-capturing group.
+            self.consume_disjunction()
+        } else if self.try_consume_ascii("(?=") {
+            // Positive lookahead.
+            *quantifier_allowed = !self.flags.unicode_or_unicode_sets();
+            self.consume_lookaround(false, false)
+        } else if self.try_consume_ascii("(?!") {
+            // Negative lookahead.
+            *quantifier_allowed = !self.flags.unicode_or_unicode_sets();
+            self.consume_lookaround(true, false)
+        } else if self.try_consume_ascii("(?<=") {
+            // Positive lookbehind.
+            *quantifier_allowed = false;
+            self.consume_lookaround(false, true)
+        } else if self.try_consume_ascii("(?<!") {
+            // Negative lookbehind.
+            *quantifier_allowed = false;
+            self.consume_lookaround(true, true)
+        } else if self.try_consume_ascii("(?<") {
+            // Named capturing group.
+            let Some(name) = self.try_consume_group_name_body() else {
+                return error("Invalid token at named capture group identifier");
+            };
+            self.consume_capture_group(Some(name))
+        } else if self.try_consume_ascii("(?") {
+            // Modifiers, like (?i-s:abc).
+            self.consume_modifier_group()
+        } else {
+            // Capturing group.
+            self.consume('(');
+            self.consume_capture_group(None)
         }
-        // Leave named captures, and a trailing "(?", to the caller.
-        if self.peek().is_none_or(|c| c == '<' as u32) {
-            self.input = start;
-            return Ok(None);
-        }
+    }
 
+    fn consume_lookaround(&mut self, negate: bool, backwards: bool) -> Result<ir::Node, Error> {
+        self.has_lookbehind |= backwards;
+        let start_group = self.group_count;
+        let contents = Box::new(self.consume_disjunction()?);
+        Ok(ir::Node::LookaroundAssertion {
+            negate,
+            backwards,
+            start_group,
+            end_group: self.group_count,
+            contents,
+        })
+    }
+
+    fn consume_capture_group(&mut self, name: Option<CaptureGroupName>) -> Result<ir::Node, Error> {
+        let id = self.group_count;
+        if id as usize >= MAX_CAPTURE_GROUPS {
+            return error("Capture group count limit exceeded");
+        }
+        self.group_count += 1;
+        Ok(ir::Node::CaptureGroup {
+            id,
+            contents: Box::new(self.consume_disjunction()?),
+            name,
+        })
+    }
+
+    /// Parse the modifiers and contents of a group after the opening "(?".
+    fn consume_modifier_group(&mut self) -> Result<ir::Node, Error> {
         let mut flags = self.flags;
         let mut seen_hyphen = false;
         let mut seen_icase = false;
@@ -706,7 +700,7 @@ where
                     let saved = mem::replace(&mut self.flags, flags);
                     let result = self.consume_disjunction();
                     self.flags = saved;
-                    return result.map(Some);
+                    return result;
                 }
                 // Unknown, repeated or missing flags.
                 _ => break,
@@ -1227,22 +1221,6 @@ where
         if char_count > 0 { Some(result) } else { None }
     }
 
-    fn consume_lookaround_assertion(
-        &mut self,
-        params: LookaroundParams,
-    ) -> Result<ir::Node, Error> {
-        let start_group = self.group_count;
-        let contents = self.consume_disjunction()?;
-        let end_group = self.group_count;
-        Ok(ir::Node::LookaroundAssertion {
-            negate: params.negate,
-            backwards: params.backwards,
-            start_group,
-            end_group,
-            contents: Box::new(contents),
-        })
-    }
-
     fn consume_character_escape(&mut self) -> Result<u32, Error> {
         let c = self.next().expect("Should have a character");
         let ch = to_char_sat(c);
@@ -1408,7 +1386,7 @@ where
                 // Note multiple capture groups may have the same name; we must map all of them to their indices.
                 self.consume('k');
                 // Must have a valid group name.
-                let Some(group_name) = self.try_consume_named_capture_group_name() else {
+                let Some(group_name) = self.try_consume_group_name() else {
                     return error("Invalid named backreference syntax");
                 };
                 // The group name must be the name of a capture group, which may be defined later.
@@ -1507,11 +1485,16 @@ where
         Some(high)
     }
 
-    fn try_consume_named_capture_group_name(&mut self) -> Option<String> {
+    fn try_consume_group_name(&mut self) -> Option<String> {
         if !self.try_consume('<') {
             return None;
         }
 
+        self.try_consume_group_name_body()
+    }
+
+    /// Read a capture group name after the opening '<'.
+    fn try_consume_group_name_body(&mut self) -> Option<String> {
         let orig_input = self.input.clone();
         let mut group_name = String::new();
         while let Some(mut c) = self.next().and_then(char::from_u32) {
@@ -1583,7 +1566,7 @@ where
                     if self.try_consume('?') {
                         // Of the groups starting with (? only named groups capture.
                         // (?:, (?=, (?!, etc. are non-capturing.
-                        let Some(name) = self.try_consume_named_capture_group_name() else {
+                        let Some(name) = self.try_consume_group_name() else {
                             continue;
                         };
                         captures.push((
