@@ -2000,6 +2000,10 @@ fn test_invalid_quantifier_loop() {
 
 fn test_invalid_quantifier_loop_tc(tc: TestConfig) {
     tc.test_match_fails(r#"\c*"#, "", "\n");
+    // Without a control letter, the backslash is literal and only c repeats.
+    tc.test_match_succeeds(r"^\c*$", "", "\\");
+    tc.test_match_succeeds(r"^\c{2}$", "", r"\cc");
+    tc.test_match_fails(r"^\c{2}$", "", r"\c\c");
 }
 
 #[test]

@@ -215,10 +215,10 @@ fn error<T>(text: impl Into<String>) -> Result<T, Error> {
     Err(Error { text: text.into() })
 }
 
-fn make_cat(nodes: ir::NodeList) -> ir::Node {
+fn make_cat(mut nodes: ir::NodeList) -> ir::Node {
     match nodes.len() {
         0 => ir::Node::Empty,
-        1 => nodes.into_iter().next().unwrap(),
+        1 => nodes.pop().unwrap(),
         _ => ir::Node::Cat(nodes),
     }
 }
@@ -424,49 +424,42 @@ where
         if self.depth > MAX_NESTING_DEPTH {
             return error("Regular expression is too deeply nested");
         }
-        let mut terms = vec![self.consume_term()?];
-        while self.try_consume('|') {
-            terms.push(self.consume_term()?)
+        let mut body = self.consume_term()?;
+        if self.try_consume('|') {
+            let mut terms = vec![body, self.consume_term()?];
+            while self.try_consume('|') {
+                terms.push(self.consume_term()?);
+            }
+            body = make_alt(terms);
         }
         self.depth -= 1;
-        Ok(make_alt(terms))
+        Ok(body)
     }
 
     /// ES6 21.2.2.5 Term.
     fn consume_term(&mut self) -> Result<ir::Node, Error> {
-        let mut result: Vec<ir::Node> = Vec::new();
-        loop {
+        let mut result = Vec::new();
+        let unicode = self.flags.unicode_or_unicode_sets();
+        while let Some(c) = self.peek() {
             let start_group = self.group_count;
-            let mut start_offset = result.len();
             let mut quantifier_allowed = true;
-
-            let nc = self.peek();
-            if nc.is_none() {
-                return Ok(make_cat(result));
-            }
-            let c = nc.unwrap();
-            match to_char_sat(c) {
+            let mut node = match to_char_sat(c) {
                 // A concatenation is terminated by closing parens or vertical bar (alternations).
                 ')' | '|' => break,
                 // Term :: Assertion :: ^
-                '^' => {
-                    self.consume('^');
-                    result.push(ir::Node::Anchor {
-                        anchor_type: ir::AnchorType::StartOfLine,
-                        multiline: self.flags.multiline,
-                    });
-                    quantifier_allowed = false;
-                }
                 // Term :: Assertion :: $
-                '$' => {
-                    self.consume('$');
-                    result.push(ir::Node::Anchor {
-                        anchor_type: ir::AnchorType::EndOfLine,
-                        multiline: self.flags.multiline,
-                    });
+                '^' | '$' => {
+                    self.consume(c);
                     quantifier_allowed = false;
+                    ir::Node::Anchor {
+                        anchor_type: if c == '^' as u32 {
+                            ir::AnchorType::StartOfLine
+                        } else {
+                            ir::AnchorType::EndOfLine
+                        },
+                        multiline: self.flags.multiline,
+                    }
                 }
-
                 '\\' => {
                     self.consume('\\');
                     let Some(c) = self.peek() else {
@@ -474,70 +467,53 @@ where
                     };
                     match to_char_sat(c) {
                         // Term :: Assertion :: \b
-                        'b' => {
-                            self.consume('b');
-                            result.push(ir::Node::WordBoundary {
-                                invert: false,
-                                unicode_icase: self.flags.unicode_or_unicode_sets()
-                                    && self.flags.icase,
-                            });
-                            // Only lookaheads are quantifiable assertions.
-                            quantifier_allowed = false;
-                        }
                         // Term :: Assertion :: \B
-                        'B' => {
-                            self.consume('B');
-                            result.push(ir::Node::WordBoundary {
-                                invert: true,
-                                unicode_icase: self.flags.unicode_or_unicode_sets()
-                                    && self.flags.icase,
-                            });
+                        'b' | 'B' => {
+                            self.consume(c);
                             // Only lookaheads are quantifiable assertions.
                             quantifier_allowed = false;
+                            ir::Node::WordBoundary {
+                                invert: c == 'B' as u32,
+                                unicode_icase: unicode && self.flags.icase,
+                            }
                         }
                         // Term :: Atom :: \ AtomEscape :: CharacterEscape :: c AsciiLetter
                         // Term :: ExtendedAtom :: \ [lookahead = c]
-                        'c' if !self.flags.unicode_or_unicode_sets() => {
+                        'c' if !unicode => {
                             self.consume('c');
                             if self
                                 .peek()
-                                .and_then(char::from_u32)
-                                .map(|c| c.is_ascii_alphabetic())
-                                == Some(true)
+                                .is_some_and(|c| to_char_sat(c).is_ascii_alphabetic())
                             {
-                                let cp = self.next().expect("char was not next") % 32;
-                                result.push(self.char_node(cp));
+                                let cp = self.next().unwrap() % 32;
+                                self.char_node(cp)
                             } else {
-                                start_offset += 1;
-                                result.push(self.char_node(u32::from('\\')));
-                                result.push(self.char_node(u32::from('c')));
+                                // A legacy \c without a letter is two literals.
+                                // Only the 'c' can take a quantifier.
+                                result.push(self.char_node('\\' as u32));
+                                self.char_node(c)
                             }
                         }
                         // Term :: Atom :: \ AtomEscape
-                        _ => {
-                            result.push(self.consume_atom_escape(c)?);
-                        }
+                        _ => self.consume_atom_escape(c)?,
                     }
                 }
-
                 // Term :: Atom :: .
                 '.' => {
                     self.consume('.');
-                    result.push(if self.flags.dot_all {
+                    if self.flags.dot_all {
                         ir::Node::MatchAny
                     } else {
                         ir::Node::MatchAnyExceptLineTerminator
-                    });
+                    }
                 }
-
                 '(' => {
                     let group = self.consume_group(&mut quantifier_allowed)?;
                     if !self.try_consume(')') {
                         return error("Unbalanced parenthesis");
                     }
-                    result.push(group);
+                    group
                 }
-
                 // CharacterClass :: ClassContents :: ClassSetExpression
                 '[' if self.flags.unicode_sets => {
                     self.consume('[');
@@ -546,65 +522,49 @@ where
                     if negate_set {
                         class_set.check_negation()?;
                     }
-                    result.push(class_set.node(self.flags.icase, negate_set));
+                    class_set.node(self.flags.icase, negate_set)
                 }
-
-                '[' => {
-                    result.push(self.consume_bracket()?);
-                }
-
-                // Term :: ExtendedAtom :: InvalidBracedQuantifier
-                '{' if !self.flags.unicode_or_unicode_sets() => {
-                    if self.try_consume_braced_quantifier().is_some() {
-                        return error("Invalid braced quantifier");
-                    }
-
-                    // Term :: ExtendedAtom :: ExtendedPatternCharacter
-                    let cp = self.consume(c);
-                    result.push(self.char_node(cp))
-                }
-
-                // Term :: Atom :: PatternCharacter :: SourceCharacter but not ^ $ \ . * + ? ( ) [ ] { } |
-                '*' | '+' | '?' | ']' | '{' | '}' if self.flags.unicode_or_unicode_sets() => {
-                    return error("Invalid atom character");
-                }
-
+                '[' => self.consume_bracket()?,
                 // Term :: ExtendedAtom :: SourceCharacter but not ^ $ \ . * + ? ( ) [ |
-                '*' | '+' | '?' => {
-                    return error("Invalid atom character");
+                '*' | '+' | '?' => return error("Invalid atom character"),
+                // Term :: Atom :: PatternCharacter :: SourceCharacter but not ^ $ \ . * + ? ( ) [ ] { } |
+                ']' | '{' | '}' if unicode => return error("Invalid atom character"),
+                // Term :: ExtendedAtom :: InvalidBracedQuantifier
+                '{' if self.try_consume_braced_quantifier().is_some() => {
+                    return error("Invalid braced quantifier");
                 }
-
                 // Term :: Atom :: PatternCharacter
                 // Term :: ExtendedAtom :: ExtendedPatternCharacter
                 _ => {
                     self.consume(c);
-                    result.push(self.char_node(c))
+                    self.char_node(c)
                 }
-            }
+            };
 
             // We just parsed a term; try parsing a quantifier.
+            // Apply it to this atom before appending it.
             if let Some(quant) = self.try_consume_quantifier()? {
                 if !quantifier_allowed {
                     return error("Quantifier not allowed here");
                 }
                 // Validate the quantifier.
-                // Note we don't want to do this as part of parsing the quantiifer in some cases
+                // Note we don't want to do this as part of parsing the quantifier. In some cases
                 // an incomplete quantifier is not recognized as a quantifier, e.g. `/{3/` is
                 // valid.
                 if matches!(quant.max, Some(max) if quant.min > max) {
                     return error("Invalid quantifier");
                 }
-                let quantifee = result.split_off(start_offset);
                 if self.loop_count as usize >= MAX_LOOPS {
                     return error("Loop count limit exceeded");
                 }
                 self.loop_count += 1;
-                result.push(ir::Node::Loop {
-                    loopee: Box::new(make_cat(quantifee)),
+                node = ir::Node::Loop {
+                    loopee: Box::new(node),
                     quant,
                     enclosed_groups: start_group..self.group_count,
-                });
+                };
             }
+            result.push(node);
         }
         Ok(make_cat(result))
     }
