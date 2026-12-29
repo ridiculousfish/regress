@@ -126,7 +126,7 @@ impl ClassSet {
         if self.alternatives.0.is_empty() {
             bracket
         } else if codepoints_empty {
-            self.alternatives.into_node(icase)
+            make_string_set(self.alternatives.0, icase)
         } else {
             // The empty string is the shortest alternative, so it must come
             // after the single code points.
@@ -134,7 +134,7 @@ impl ClassSet {
             self.alternatives.0.retain(|s| !s.is_empty());
             let mut nodes = Vec::new();
             if !self.alternatives.0.is_empty() {
-                nodes.push(self.alternatives.into_node(icase));
+                nodes.push(make_string_set(self.alternatives.0, icase));
             }
             nodes.push(bracket);
             if has_empty {
@@ -311,18 +311,17 @@ impl ClassSetAlternativeStrings {
     fn remove(&mut self, other: &[CodePointString]) {
         self.0.retain(|string| !other.contains(string));
     }
+}
 
-    fn into_node(self, icase: bool) -> ir::Node {
-        // ClassSetAlternativeStrings are matched longest first.
-        // "iterating in descending order of length" per ES2027.
-        // At most one string of a given length can match at a position, up to
-        // case, so the order within a length is arbitrary.
-        let mut alternatives = self.0;
-        alternatives.sort_unstable_by_key(|s| core::cmp::Reverse(s.len()));
-        ir::Node::StringSet {
-            alternatives,
-            icase,
-        }
+fn make_string_set(mut alternatives: Vec<CodePointString>, icase: bool) -> ir::Node {
+    // Strings are matched longest first,
+    // "iterating in descending order of length" per ES2027.
+    // At most one string of a given length can match at a position, up to
+    // case, so the order within a length is arbitrary.
+    alternatives.sort_unstable_by_key(|s| core::cmp::Reverse(s.len()));
+    ir::Node::StringSet {
+        alternatives,
+        icase,
     }
 }
 
@@ -1732,7 +1731,7 @@ where
                     PropertyEscapeKind::StringSet(_) if negate => error("Invalid character escape"),
                     // Longest first, as in a class.
                     PropertyEscapeKind::StringSet(strings) => {
-                        Ok(ClassSetAlternativeStrings(strings).into_node(self.flags.icase))
+                        Ok(make_string_set(strings, self.flags.icase))
                     }
                 }
             }
