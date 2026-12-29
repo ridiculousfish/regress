@@ -167,14 +167,14 @@ impl GenUnicode {
             .vis("pub(crate)")
             .arg("value", "UnicodePropertyValueScript")
             .ret("CodePointSet")
-            .line("SCRIPT_MAP.code_points(2 * (value as u16))");
+            .line("SCRIPT_MAP.code_points(&[2 * (value as u16)])");
 
         let mut code_points_fn_scx = Function::new("script_extensions_value_code_points");
         code_points_fn_scx
             .vis("pub(crate)")
             .arg("value", "UnicodePropertyValueScript")
             .ret("CodePointSet")
-            .line("SCRIPT_MAP.code_points(2 * (value as u16) + 1)");
+            .line("SCRIPT_MAP.code_points(&[2 * (value as u16) + 1])");
 
         self.scope.push_enum(property_enum);
         self.scope.push_fn(crate::name_lookup(

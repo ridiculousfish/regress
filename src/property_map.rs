@@ -81,37 +81,37 @@ pub(crate) struct PropertyMap {
 }
 
 impl PropertyMap {
-    /// Return the code points which have `property`.
-    pub(crate) fn code_points(&self, property: u16) -> CodePointSet {
-        CodePointSet::from_sorted_intervals(self.runs_with(property))
+    /// Return the code points which have any of `properties`.
+    pub(crate) fn code_points(&self, properties: &[u16]) -> CodePointSet {
+        CodePointSet::from_sorted_intervals(self.runs_with(properties))
     }
 
     /// Return whether `cp` has `property`.
     pub(crate) fn contains(&self, property: u16, cp: CodePoint) -> bool {
         // Runs are disjoint and in ascending order. Find the first run which ends
         // at or after cp, and then check that it starts at or before cp.
-        self.runs_with(property)
+        self.runs_with(&[property])
             .find(|run| cp <= run.last)
             .is_some_and(|run| run.first <= cp)
     }
 
-    // Return the runs which have `property`.
-    fn runs_with(&self, property: u16) -> impl Iterator<Item = Interval> {
-        // Construct a Vec, indexed by class; the value is whether the class has the property.
-        let included = self.read_classes(property);
+    // Return the runs which have any of `properties`.
+    fn runs_with(&self, properties: &[u16]) -> impl Iterator<Item = Interval> {
+        // Construct a Vec, indexed by class; the value is whether the class has any of the properties.
+        let included = self.read_classes(properties);
         self.read_runs()
             .filter(move |&(_, class)| included[class as usize])
             .map(|(run, _)| run)
     }
 
-    // Return whether each class has `property`, indexed by class.
-    fn read_classes(&self, property: u16) -> Vec<bool> {
+    // Return whether each class has any of `properties`, indexed by class.
+    fn read_classes(&self, properties: &[u16]) -> Vec<bool> {
         let mut numbers = unpack_numbers(self.classes);
         let mut included = Vec::new();
         while let Some(property_count) = numbers.next() {
             let mut has_property = false;
             for number in numbers.by_ref().take(property_count as usize) {
-                has_property |= number == u32::from(property);
+                has_property |= properties.iter().any(|&p| number == u32::from(p));
             }
             included.push(has_property);
         }
@@ -174,7 +174,7 @@ mod tests {
     const ALPHA: u16 = 1;
 
     fn intervals(map: &PropertyMap, property: u16) -> Vec<(u32, u32)> {
-        let set = map.code_points(property);
+        let set = map.code_points(&[property]);
         set.intervals()
             .iter()
             .map(|iv| (iv.first, iv.last))
@@ -188,8 +188,20 @@ mod tests {
         // A property which is absent from every class.
         assert_eq!(intervals(&EXAMPLE, 2), []);
 
-        let included = EXAMPLE.read_classes(ALPHA);
+        let included = EXAMPLE.read_classes(&[ALPHA]);
         assert_eq!(included, [false, true, true]);
+    }
+
+    #[test]
+    fn unites_properties() {
+        use UnicodePropertyBinary::{ASCIIHexDigit, IDStart, WhiteSpace};
+        let properties = [IDStart as u16, ASCIIHexDigit as u16, WhiteSpace as u16];
+        let mut expected = CodePointSet::new();
+        for property in properties {
+            expected.add_set(PROPERTY_MAP.code_points(&[property]));
+        }
+        assert_eq!(PROPERTY_MAP.code_points(&properties), expected);
+        assert!(PROPERTY_MAP.code_points(&[]).is_empty());
     }
 
     #[test]
@@ -202,7 +214,7 @@ mod tests {
         };
         assert_eq!(intervals(map, 0), [(0, 1)]);
         // The last number has a second digit, which fills the last byte.
-        assert_eq!(map.read_classes(0), [true, true, false]);
+        assert_eq!(map.read_classes(&[0]), [true, true, false]);
         assert!(map.contains(0, 1));
         assert!(!map.contains(0, 2));
         assert!(!map.contains(0, CODE_POINT_MAX));
@@ -259,7 +271,7 @@ mod tests {
                 .into_iter()
                 .zip([is_id_start, is_id_continue] as [fn(char) -> bool; 2]);
         for (property, check) in checks {
-            let set = PROPERTY_MAP.code_points(property);
+            let set = PROPERTY_MAP.code_points(&[property]);
             let edges = set
                 .intervals()
                 .iter()

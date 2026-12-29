@@ -14,22 +14,20 @@ pub(crate) fn binary_property_code_points(value: UnicodePropertyBinary) -> CodeP
     use UnicodePropertyBinary::*;
     use UnicodePropertyValueGeneralCategory::*;
     match value {
-        Cased => {
-            let mut set = binary_property_code_points(Lowercase);
-            set.add_set(binary_property_code_points(Uppercase));
-            set.add_set(general_category_property_value_code_points(TitlecaseLetter));
-            set
-        }
-        ChangesWhenCasemapped => {
-            let mut set = binary_property_code_points(ChangesWhenLowercased);
-            set.add_set(binary_property_code_points(ChangesWhenTitlecased));
-            set.add_set(binary_property_code_points(ChangesWhenUppercased));
-            set
-        }
+        Cased => PROPERTY_MAP.code_points(&[
+            Lowercase as u16,
+            Uppercase as u16,
+            50 + TitlecaseLetter as u16,
+        ]),
+        ChangesWhenCasemapped => PROPERTY_MAP.code_points(&[
+            ChangesWhenLowercased as u16,
+            ChangesWhenTitlecased as u16,
+            ChangesWhenUppercased as u16,
+        ]),
         Ascii => CodePointSet::from_sorted_disjoint_intervals([Interval::new(0x00, 0x7F)].into()),
         Any => CodePointSet::from_sorted_disjoint_intervals([Interval::new(0x00, 0x10FFFF)].into()),
         Assigned => general_category_property_value_code_points(Unassigned).inverted(),
-        _ => PROPERTY_MAP.code_points(value as u16),
+        _ => PROPERTY_MAP.code_points(&[value as u16]),
     }
 }
 
@@ -425,36 +423,59 @@ pub(crate) fn general_category_property_value_code_points(
     value: UnicodePropertyValueGeneralCategory,
 ) -> CodePointSet {
     use UnicodePropertyValueGeneralCategory::*;
-    let members: &[UnicodePropertyValueGeneralCategory] = match value {
-        CasedLetter => &[LowercaseLetter, TitlecaseLetter, UppercaseLetter],
-        Other => &[Control, Format, Surrogate, Unassigned, PrivateUse],
+    let members: &[u16] = match value {
+        CasedLetter => &[
+            50 + LowercaseLetter as u16,
+            50 + TitlecaseLetter as u16,
+            50 + UppercaseLetter as u16,
+        ],
+        Other => &[
+            50 + Control as u16,
+            50 + Format as u16,
+            50 + Surrogate as u16,
+            50 + Unassigned as u16,
+            50 + PrivateUse as u16,
+        ],
         Letter => &[
-            LowercaseLetter,
-            ModifierLetter,
-            OtherLetter,
-            TitlecaseLetter,
-            UppercaseLetter,
+            50 + LowercaseLetter as u16,
+            50 + ModifierLetter as u16,
+            50 + OtherLetter as u16,
+            50 + TitlecaseLetter as u16,
+            50 + UppercaseLetter as u16,
         ],
-        Mark => &[SpacingMark, EnclosingMark, NonspacingMark],
-        Number => &[DecimalNumber, LetterNumber, OtherNumber],
+        Mark => &[
+            50 + SpacingMark as u16,
+            50 + EnclosingMark as u16,
+            50 + NonspacingMark as u16,
+        ],
+        Number => &[
+            50 + DecimalNumber as u16,
+            50 + LetterNumber as u16,
+            50 + OtherNumber as u16,
+        ],
         Punctuation => &[
-            ConnectorPunctuation,
-            DashPunctuation,
-            ClosePunctuation,
-            FinalPunctuation,
-            InitialPunctuation,
-            OtherPunctuation,
-            OpenPunctuation,
+            50 + ConnectorPunctuation as u16,
+            50 + DashPunctuation as u16,
+            50 + ClosePunctuation as u16,
+            50 + FinalPunctuation as u16,
+            50 + InitialPunctuation as u16,
+            50 + OtherPunctuation as u16,
+            50 + OpenPunctuation as u16,
         ],
-        Symbol => &[CurrencySymbol, ModifierSymbol, MathSymbol, OtherSymbol],
-        Separator => &[LineSeparator, ParagraphSeparator, SpaceSeparator],
-        _ => return PROPERTY_MAP.code_points(50 + value as u16),
+        Symbol => &[
+            50 + CurrencySymbol as u16,
+            50 + ModifierSymbol as u16,
+            50 + MathSymbol as u16,
+            50 + OtherSymbol as u16,
+        ],
+        Separator => &[
+            50 + LineSeparator as u16,
+            50 + ParagraphSeparator as u16,
+            50 + SpaceSeparator as u16,
+        ],
+        _ => return PROPERTY_MAP.code_points(&[50 + value as u16]),
     };
-    let mut set = CodePointSet::new();
-    for &member in members {
-        set.add_set(general_category_property_value_code_points(member));
-    }
-    set
+    PROPERTY_MAP.code_points(members)
 }
 
 /// The number of a stored category in PROPERTY_MAP is 50 plus its enum value.
@@ -1132,13 +1153,13 @@ pub(crate) fn unicode_property_value_script_from_str(
 }
 
 pub(crate) fn script_value_code_points(value: UnicodePropertyValueScript) -> CodePointSet {
-    SCRIPT_MAP.code_points(2 * (value as u16))
+    SCRIPT_MAP.code_points(&[2 * (value as u16)])
 }
 
 pub(crate) fn script_extensions_value_code_points(
     value: UnicodePropertyValueScript,
 ) -> CodePointSet {
-    SCRIPT_MAP.code_points(2 * (value as u16) + 1)
+    SCRIPT_MAP.code_points(&[2 * (value as u16) + 1])
 }
 
 pub(crate) const LEGACY_CANONICALIZE: [FoldRange; 182] = [

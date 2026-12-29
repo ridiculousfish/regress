@@ -47,19 +47,18 @@ impl GenUnicode {
             .arg("value", "UnicodePropertyValueGeneralCategory")
             .ret("CodePointSet")
             .line("use UnicodePropertyValueGeneralCategory::*;");
-        let mut match_block =
-            Block::new("let members: &[UnicodePropertyValueGeneralCategory] = match value");
+        let mut match_block = Block::new("let members: &[u16] = match value");
 
         // These are unions of the categories above, so they are left out of the map.
         for (alias0, alias1, orig_name, name, _, alias1_names) in GENERAL_CATEGORY_VALUES_DERIVED {
-            let members: Vec<&str> = alias1_names
+            let members: Vec<String> = alias1_names
                 .split(',')
                 .map(|member| {
                     let (_, _, _, name) = GENERAL_CATEGORY_VALUES
                         .iter()
                         .find(|(_, alias1, _, _)| *alias1 == member)
                         .expect("unknown general category");
-                    *name
+                    format!("{first_number} + {name} as u16")
                 })
                 .collect();
 
@@ -72,16 +71,12 @@ impl GenUnicode {
 
         match_block
             .line(format!(
-                "_ => return PROPERTY_MAP.code_points({first_number} + value as u16),"
+                "_ => return PROPERTY_MAP.code_points(&[{first_number} + value as u16]),"
             ))
             .after(";");
-        let mut members_block = Block::new("for &member in members");
-        members_block.line("set.add_set(general_category_property_value_code_points(member));");
         code_points_fn
             .push_block(match_block)
-            .line("let mut set = CodePointSet::new();")
-            .push_block(members_block)
-            .line("set");
+            .line("PROPERTY_MAP.code_points(members)");
 
         self.scope
             .push_fn(code_points_fn)

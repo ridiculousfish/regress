@@ -77,29 +77,28 @@ impl GenUnicode {
             merge_sorted_ranges(&mut union);
             assert_eq!(union, intervals[name], "{name} is no longer this union");
 
-            let members = binary_members
+            // The general categories follow the binary properties in the map.
+            let first_category = self.property_intervals.len();
+            let members: Vec<String> = binary_members
                 .iter()
-                .map(|member| format!("binary_property_code_points({member})"))
-                .chain(gc_members.iter().map(|(_, member)| {
-                    format!("general_category_property_value_code_points({member})")
-                }));
-            let mut arm = Block::new(format!("{name} =>"));
-            for (index, member) in members.enumerate() {
-                if index == 0 {
-                    arm.line(format!("let mut set = {member};"));
-                } else {
-                    arm.line(format!("set.add_set({member});"));
-                }
-            }
-            arm.line("set");
-            match_block.push_block(arm);
+                .map(|member| format!("{member} as u16"))
+                .chain(
+                    gc_members
+                        .iter()
+                        .map(|(_, member)| format!("{first_category} + {member} as u16")),
+                )
+                .collect();
+            match_block.line(format!(
+                "{name} => PROPERTY_MAP.code_points(&[{}]),",
+                members.join(", ")
+            ));
         }
 
         match_block
             .line("Ascii => CodePointSet::from_sorted_disjoint_intervals([Interval::new(0x00, 0x7F)].into()),")
             .line("Any => CodePointSet::from_sorted_disjoint_intervals([Interval::new(0x00, 0x10FFFF)].into()),")
             .line("Assigned => general_category_property_value_code_points(Unassigned).inverted(),")
-            .line("_ => PROPERTY_MAP.code_points(value as u16),");
+            .line("_ => PROPERTY_MAP.code_points(&[value as u16]),");
         code_points_fn.push_block(match_block);
 
         self.scope
