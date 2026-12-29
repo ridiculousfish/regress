@@ -17,7 +17,7 @@ use crate::{
 };
 #[cfg(not(feature = "std"))]
 use alloc::{boxed::Box, collections::BinaryHeap, string::String, vec::Vec};
-use core::{fmt, iter::Peekable, mem};
+use core::{fmt, mem};
 #[cfg(feature = "std")]
 use std::collections::BinaryHeap;
 
@@ -276,13 +276,55 @@ impl AlternativePath {
     }
 }
 
+/// Pattern cursor with one code point of lookahead.
+#[derive(Clone)]
+struct Input<I> {
+    current: Option<u32>,
+    rest: I,
+}
+
+impl<I: Iterator<Item = u32>> Input<I> {
+    fn new(rest: I) -> Self {
+        let mut input = Self {
+            current: None,
+            rest,
+        };
+        input.advance();
+        input
+    }
+
+    // Typcally next() will need to decode a UTF8 char.
+    // Skip inlining to reduce the binary size.
+    #[inline(never)]
+    fn advance(&mut self) {
+        self.current = self.rest.next();
+    }
+
+    // Return the next code point.
+    fn next(&mut self) -> Option<u32> {
+        let c = self.current?;
+        self.advance();
+        Some(c)
+    }
+
+    // Consume the next code point if it is `c`.
+    // Return whether it was consumed.
+    fn try_consume(&mut self, c: u32) -> bool {
+        if self.current != Some(c) {
+            return false;
+        }
+        self.advance();
+        true
+    }
+}
+
 /// Represents the state used to parse a regex.
 struct Parser<I>
 where
     I: Iterator<Item = u32>,
 {
     /// The remaining input.
-    input: Peekable<I>,
+    input: Input<I>,
 
     /// Flags used.
     flags: api::Flags,
@@ -314,15 +356,16 @@ where
 {
     /// Consume a character, returning it.
     fn consume<C: Into<u32>>(&mut self, c: C) -> u32 {
-        let nc = self.input.next();
-        core::debug_assert!(nc == Some(c.into()), "char was not next");
-        nc.unwrap()
+        let c = c.into();
+        debug_assert_eq!(self.peek(), Some(c), "char was not next");
+        self.input.advance();
+        c
     }
 
     /// If our contents begin with the char c, consume it from our contents
     /// and return true. Otherwise return false.
     fn try_consume<C: Into<u32>>(&mut self, c: C) -> bool {
-        self.input.next_if_eq(&c.into()).is_some()
+        self.input.try_consume(c.into())
     }
 
     /// If our contents begin with the ASCII string \p s, consume it from our contents
@@ -331,7 +374,7 @@ where
         debug_assert!(s.is_ascii());
         let mut cursor = self.input.clone();
         for c1 in s.bytes() {
-            if cursor.next() != Some(c1 as u32) {
+            if !cursor.try_consume(c1 as u32) {
                 return false;
             }
         }
@@ -354,8 +397,8 @@ where
     }
 
     /// Peek at the next character.
-    fn peek(&mut self) -> Option<u32> {
-        self.input.peek().copied()
+    fn peek(&self) -> Option<u32> {
+        self.input.current
     }
 
     /// \return the next character.
@@ -368,20 +411,16 @@ where
 
         // Parse a catenation. If we consume everything, it's success. If there's
         // something left, it's an error (for example, an excess closing paren).
+        // Only a closing parenthesis can terminate a disjunction early.
         let body = self.consume_disjunction()?;
-        match self.input.peek().copied() {
-            Some(c) if c == ')' as u32 => error("Unbalanced parenthesis"),
-            Some(c) => error(format!(
-                "Unexpected char: {}",
-                char::from_u32(c)
-                    .map(String::from)
-                    .unwrap_or_else(|| format!("\\u{c:04X}"))
-            )),
-            None => self.finalize(ir::Regex {
-                node: make_cat(vec![body, ir::Node::Goal]),
-                flags: self.flags,
-            }),
+        if let Some(c) = self.peek() {
+            debug_assert_eq!(c, ')' as u32);
+            return error("Unbalanced parenthesis");
         }
+        self.finalize(ir::Regex {
+            node: ir::Node::Cat(vec![body, ir::Node::Goal]),
+            flags: self.flags,
+        })
     }
 
     /// ES6 21.2.2.3 Disjunction.
@@ -1450,6 +1489,8 @@ where
     }
 
     /// Consume exactly two or four hex digits, leaving the input alone on failure.
+    // Keep one loop for \x, \u and the second half of a surrogate pair.
+    #[inline(never)]
     fn try_consume_hex_digits(&mut self, count: usize) -> Option<u32> {
         let mut input = self.input.clone();
         let mut value = 0;
@@ -1479,7 +1520,7 @@ where
                 if value > CODE_POINT_MAX {
                     return None;
                 }
-                if input.next_if_eq(&('}' as u32)).is_some() {
+                if input.try_consume('}' as u32) {
                     self.input = input;
                     return Some(value);
                 }
@@ -1702,7 +1743,7 @@ where
     I: Iterator<Item = u32> + Clone,
 {
     let mut p = Parser {
-        input: pattern.peekable(),
+        input: Input::new(pattern),
         flags,
         loop_count: 0,
         group_count: 0,
