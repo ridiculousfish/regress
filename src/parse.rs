@@ -1551,8 +1551,9 @@ where
 
         // Pass 1: Collect all named capture groups and record which alternative path each appears in.
 
-        // Keep the top-level alternative on the stack even for unmatched ')'.
-        let mut alt_indices = vec![0usize];
+        // Save the enclosing alternative on entry to each group.
+        let mut alt_indices = Vec::new();
+        let mut current_alt = 0usize;
         let mut captures = Vec::new();
 
         // Whether the next character is escaped, and how many classes we're inside.
@@ -1576,18 +1577,15 @@ where
                 ']' if class_depth > 0 => class_depth -= 1,
                 _ if class_depth > 0 => {}
                 '(' => {
+                    alt_indices.push(current_alt);
+                    current_alt = 0;
                     // Determine whether we're a capturing group, and optionally the name.
-                    let is_capturing;
-                    let group_name;
                     if self.try_consume('?') {
-                        group_name = self.try_consume_named_capture_group_name();
-                        is_capturing = group_name.is_some(); // (?:, (?=, (?!, etc. are non-capturing.
-                    } else {
-                        is_capturing = true;
-                        group_name = None; // Unnamed capture group
-                    }
-
-                    if let Some(name) = group_name {
+                        // Of the groups starting with (? only named groups capture.
+                        // (?:, (?=, (?!, etc. are non-capturing.
+                        let Some(name) = self.try_consume_named_capture_group_name() else {
+                            continue;
+                        };
                         captures.push((
                             NamedCapture {
                                 name,
@@ -1598,22 +1596,15 @@ where
                             },
                         ));
                     }
-
-                    if is_capturing {
-                        self.group_count_max =
-                            if self.group_count_max + 1 > MAX_CAPTURE_GROUPS as u32 {
-                                MAX_CAPTURE_GROUPS as u32
-                            } else {
-                                self.group_count_max + 1
-                            };
+                    self.group_count_max =
+                        (self.group_count_max + 1).min(MAX_CAPTURE_GROUPS as u32);
+                }
+                ')' => {
+                    if let Some(outer) = alt_indices.pop() {
+                        current_alt = outer;
                     }
-
-                    alt_indices.push(0);
                 }
-                ')' if alt_indices.len() > 1 => {
-                    alt_indices.pop();
-                }
-                '|' => *alt_indices.last_mut().unwrap() += 1,
+                '|' => current_alt += 1,
                 _ => {}
             }
         }
