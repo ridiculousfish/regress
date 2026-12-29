@@ -1321,6 +1321,9 @@ impl<Input: InputIndexer> exec::MatchProducer for BacktrackExecutor<'_, Input> {
         self.input.try_move_right(self.input.left_end(), offset)
     }
 
+    // Share the matcher compiled in this crate, instead of compiling another
+    // in each crate that iterates over matches.
+    #[inline(never)]
     fn next_match(
         &mut self,
         pos: Input::Position,
@@ -1379,6 +1382,7 @@ impl<Input: InputIndexer> exec::MatchProducer for BacktrackExecutor<'_, Input> {
         }
     }
 
+    #[inline(never)]
     fn match_at(&mut self, pos: Self::Position) -> Option<Match> {
         let inp = self.input;
         self.matcher
