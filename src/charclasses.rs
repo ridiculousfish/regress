@@ -26,14 +26,17 @@ pub const WORD_CHARS: [Interval; 4] = [r('0', '9'), r('A', 'Z'), r1('_'), r('a',
 /// ES9 21.2.2.12
 pub const DIGITS: [Interval; 1] = [r('0', '9')];
 
-/// [`ES13 12.2 White Space`][spec]
+/// `\s` matches both [WhiteSpace] and [LineTerminator].
 ///
-/// [spec]: https://262.ecma-international.org/13.0/#prod-WhiteSpace
-pub const WHITESPACE: [Interval; 9] = [
+/// [WhiteSpace]: https://262.ecma-international.org/13.0/#prod-WhiteSpace
+/// [LineTerminator]: https://262.ecma-international.org/13.0/#prod-LineTerminator
+pub const WHITESPACE: [Interval; 10] = [
     // U+0009 - Character Tabulation - <TAB>
+    // U+000A - Line Feed
     // U+000B - Line Tabulation      - <VT>
     // U+000C - Form Feed (FF)       - <FF>
-    r('\u{0009}', '\u{000C}'),
+    // U+000D - Carriage Return
+    r('\u{0009}', '\u{000D}'),
     // From unicode “Space_Separator” (`Zs`) category:
     //
     // U+0020 - Space - <SP>
@@ -60,6 +63,8 @@ pub const WHITESPACE: [Interval; 9] = [
     // U+2009 - Thin Space
     // U+200A - Hair Space
     r('\u{2000}', '\u{200A}'),
+    // U+2028 - Line Separator, U+2029 - Paragraph Separator
+    r('\u{2028}', '\u{2029}'),
     // From unicode “Space_Separator” (`Zs`) category:
     //
     // U+202F - Narrow No-Break Space - <NNBSP>
@@ -75,7 +80,3 @@ pub const WHITESPACE: [Interval; 9] = [
     // U+FEFF - ZERO WIDTH NO-BREAK SPACE - <ZWNBSP>
     r1('\u{FEFF}'),
 ];
-
-/// ES9 11.3
-pub const LINE_TERMINATOR: [Interval; 3] =
-    [r1('\u{000A}'), r1('\u{000D}'), r('\u{2028}', '\u{2029}')];

@@ -30,13 +30,6 @@ pub type LargeLoopBoundsID = u32;
 /// This bounds parser recursion to prevent a stack overflow on adversarial input.
 pub const MAX_NESTING_DEPTH: u32 = 256;
 
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
-pub enum CharacterClassType {
-    Digits,
-    Spaces,
-    Words,
-}
-
 /// The stuff in a bracket.
 #[derive(Debug, Clone, Default)]
 pub struct BracketContents {

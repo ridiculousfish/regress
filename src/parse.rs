@@ -6,8 +6,8 @@ use crate::{
     insn::MAX_CHAR_SET_LENGTH,
     ir,
     types::{
-        BracketContents, CaptureGroupID, CaptureGroupName, CharacterClassType, MAX_CAPTURE_GROUPS,
-        MAX_LOOPS, MAX_NESTING_DEPTH,
+        BracketContents, CaptureGroupID, CaptureGroupName, MAX_CAPTURE_GROUPS, MAX_LOOPS,
+        MAX_NESTING_DEPTH,
     },
     unicode::{
         self, PropertyEscapeKind, is_id_continue, is_id_start, unicode_property_from_str,
@@ -40,14 +40,7 @@ impl std::error::Error for Error {}
 
 enum ClassAtom {
     CodePoint(CodePoint),
-    CharacterClass {
-        class_type: CharacterClassType,
-        positive: bool,
-    },
-    Range {
-        iv: CodePointSet,
-        negate: bool,
-    },
+    Set(CodePointSet),
 }
 
 /// Represents the result of a class set.
@@ -195,6 +188,8 @@ enum ClassSetOperand {
 }
 
 impl ClassSetOperand {
+    // Share the singleton expansion across all the class set operators.
+    #[inline(never)]
     fn into_class(self, icase: bool) -> ClassSet {
         match self {
             Self::ClassSetCharacter(c) => ClassSet::range(c, c, icase),
@@ -239,72 +234,10 @@ fn make_alt(nodes: ir::NodeList) -> ir::Node {
     mright.unwrap_or(ir::Node::Empty)
 }
 
-/// \return a CodePointSet for a given character escape (positive or negative).
-/// See ES9 21.2.2.12.
-/// Returns the positive (non-inverted) code point set for a character class.
-fn codepoints_from_class_positive(ct: CharacterClassType) -> CodePointSet {
-    let mut cps;
-    match ct {
-        CharacterClassType::Digits => {
-            cps = CodePointSet::from_sorted_disjoint_intervals(charclasses::DIGITS.to_vec())
-        }
-        CharacterClassType::Words => {
-            cps = CodePointSet::from_sorted_disjoint_intervals(charclasses::WORD_CHARS.to_vec())
-        }
-        CharacterClassType::Spaces => {
-            cps = CodePointSet::from_sorted_disjoint_intervals(charclasses::WHITESPACE.to_vec());
-            for &iv in charclasses::LINE_TERMINATOR.iter() {
-                cps.add(iv)
-            }
-        }
-    }
-    cps
-}
-
-/// Expand the positive set before inverting it. Thus \W excludes
-/// U+017F and U+212A under /iu.
-fn codepoints_from_class_icase(
-    ct: CharacterClassType,
-    positive: bool,
-    icase: bool,
-    unicode: bool,
-) -> CodePointSet {
-    let mut cps = codepoints_from_class_positive(ct);
-    if icase {
-        cps = unicode::add_icase_code_points(cps, unicode);
-    }
-    if positive { cps } else { cps.inverted() }
-}
-
-/// \return a Bracket for a given character escape (positive or negative).
-fn make_bracket_class(
-    ct: CharacterClassType,
-    positive: bool,
-    icase: bool,
-    unicode: bool,
-) -> ir::Node {
-    let cps = codepoints_from_class_icase(ct, positive, icase, unicode);
-    ir::Node::Bracket(BracketContents { invert: false, cps })
-}
-
-fn add_class_atom(bc: &mut BracketContents, atom: ClassAtom, icase: bool, unicode: bool) {
+fn add_class_atom(bc: &mut BracketContents, atom: ClassAtom) {
     match atom {
         ClassAtom::CodePoint(c) => bc.cps.add_one(c),
-        ClassAtom::CharacterClass {
-            class_type,
-            positive,
-        } => {
-            bc.cps.add_set(codepoints_from_class_icase(
-                class_type, positive, icase, unicode,
-            ));
-        }
-        ClassAtom::Range { iv, negate } => {
-            if negate {
-                bc.cps.add_set(iv.inverted());
-            } else {
-                bc.cps.add_set(iv);
-            }
-        }
+        ClassAtom::Set(cps) => bc.cps.add_set(cps),
     }
 }
 
@@ -548,7 +481,7 @@ where
                         }
                         // Term :: Atom :: \ AtomEscape
                         _ => {
-                            result.push(self.consume_atom_escape()?);
+                            result.push(self.consume_atom_escape(c)?);
                         }
                     }
                 }
@@ -783,6 +716,31 @@ where
         }
     }
 
+    /// The six built-in character class escapes, inside or outside a bracket.
+    /// CharacterClassEscape :: one of d D s S w W
+    /// See ES9 21.2.2.12.
+    fn try_consume_class_escape(&mut self, cp: u32) -> Option<CodePointSet> {
+        let c = to_char_sat(cp);
+        let intervals: &[Interval] = match c {
+            'd' | 'D' => &charclasses::DIGITS,
+            's' | 'S' => &charclasses::WHITESPACE,
+            'w' | 'W' => &charclasses::WORD_CHARS,
+            _ => return None,
+        };
+        self.consume(c);
+        let mut cps = CodePointSet::from_sorted_disjoint_intervals(intervals.to_vec());
+        // Expand before inverting so that \W excludes U+017F and U+212A under /iu.
+        if self.flags.icase {
+            cps = unicode::add_icase_code_points(cps, self.flags.unicode_or_unicode_sets());
+        }
+        // The uppercase escapes match everything the lowercase ones don't.
+        let negate = c.is_ascii_uppercase();
+        if negate {
+            cps = cps.inverted();
+        }
+        Some(cps)
+    }
+
     /// ES6 21.2.2.13 CharacterClass.
     fn consume_bracket(&mut self) -> Result<ir::Node, Error> {
         self.consume('[');
@@ -816,13 +774,13 @@ where
 
             // Check for a dash; we may have a range.
             if !self.try_consume('-') {
-                add_class_atom(&mut result, first, icase, unicode);
+                add_class_atom(&mut result, first);
                 continue;
             }
 
             let Some(second) = self.try_consume_bracket_class_atom()? else {
                 // No second atom. For example: [a-].
-                add_class_atom(&mut result, first, icase, unicode);
+                add_class_atom(&mut result, first);
                 result.cps.add_one(u32::from('-'));
                 continue;
             };
@@ -848,9 +806,9 @@ where
             }
 
             // If it does not match a range treat as any match single characters.
-            add_class_atom(&mut result, first, icase, unicode);
+            add_class_atom(&mut result, first);
             result.cps.add_one(u32::from('-'));
-            add_class_atom(&mut result, second, icase, unicode);
+            add_class_atom(&mut result, second);
         }
     }
 
@@ -872,6 +830,10 @@ where
                 } else {
                     return error("Unterminated escape");
                 };
+                // ClassEscape :: CharacterClassEscape :: one of d D s S w W
+                if let Some(cps) = self.try_consume_class_escape(ec) {
+                    return Ok(Some(ClassAtom::Set(cps)));
+                }
                 match to_char_sat(ec) {
                     // ClassEscape :: b
                     'b' => {
@@ -904,54 +866,6 @@ where
                             }
                         }
                     }
-                    // ClassEscape :: CharacterClassEscape :: d
-                    'd' => {
-                        self.consume('d');
-                        Ok(Some(ClassAtom::CharacterClass {
-                            class_type: CharacterClassType::Digits,
-                            positive: true,
-                        }))
-                    }
-                    // ClassEscape :: CharacterClassEscape :: D
-                    'D' => {
-                        self.consume('D');
-                        Ok(Some(ClassAtom::CharacterClass {
-                            class_type: CharacterClassType::Digits,
-                            positive: false,
-                        }))
-                    }
-                    // ClassEscape :: CharacterClassEscape :: s
-                    's' => {
-                        self.consume('s');
-                        Ok(Some(ClassAtom::CharacterClass {
-                            class_type: CharacterClassType::Spaces,
-                            positive: true,
-                        }))
-                    }
-                    // ClassEscape :: CharacterClassEscape :: S
-                    'S' => {
-                        self.consume('S');
-                        Ok(Some(ClassAtom::CharacterClass {
-                            class_type: CharacterClassType::Spaces,
-                            positive: false,
-                        }))
-                    }
-                    // ClassEscape :: CharacterClassEscape :: w
-                    'w' => {
-                        self.consume('w');
-                        Ok(Some(ClassAtom::CharacterClass {
-                            class_type: CharacterClassType::Words,
-                            positive: true,
-                        }))
-                    }
-                    // ClassEscape :: CharacterClassEscape :: W
-                    'W' => {
-                        self.consume('W');
-                        Ok(Some(ClassAtom::CharacterClass {
-                            class_type: CharacterClassType::Words,
-                            positive: false,
-                        }))
-                    }
                     // ClassEscape :: CharacterClassEscape :: [+UnicodeMode] p{ UnicodePropertyValueExpression }
                     // ClassEscape :: CharacterClassEscape :: [+UnicodeMode] P{ UnicodePropertyValueExpression }
                     'p' | 'P' if self.flags.unicode_or_unicode_sets() => {
@@ -959,7 +873,11 @@ where
                         let negate = ec == 'P' as u32;
                         match self.try_consume_unicode_property_escape()? {
                             PropertyEscapeKind::CharacterClass(iv) => {
-                                Ok(Some(ClassAtom::Range { iv, negate }))
+                                Ok(Some(ClassAtom::Set(if negate {
+                                    iv.inverted()
+                                } else {
+                                    iv
+                                })))
                             }
                             PropertyEscapeKind::StringSet(_) => error("Invalid property escape"),
                         }
@@ -1084,6 +1002,10 @@ where
                 let Some(cp) = self.peek() else {
                     return error("Incomplete class set escape");
                 };
+                // CharacterClassEscape :: one of d D s S w W
+                if let Some(cps) = self.try_consume_class_escape(cp) {
+                    return Ok(Class(ClassSet::from_codepoints(cps)));
+                }
                 match to_char_sat(cp) {
                     // ClassStringDisjunction  \q{ ClassStringDisjunctionContents }
                     'q' => {
@@ -1113,19 +1035,6 @@ where
                             }
                         }
                         Ok(Class(ClassSet::from_strings(alternatives, self.flags.icase)))
-                    }
-                    // CharacterClassEscape
-                    c @ ('d' | 'D' | 's' | 'S' | 'w' | 'W') => {
-                        self.consume(cp);
-                        let class = match c {
-                            'd' | 'D' => CharacterClassType::Digits,
-                            's' | 'S' => CharacterClassType::Spaces,
-                            _ => CharacterClassType::Words,
-                        };
-                        let cps = codepoints_from_class_icase(
-                            class, c.is_ascii_lowercase(), self.flags.icase, true,
-                        );
-                        Ok(Class(ClassSet::from_codepoints(cps)))
                     }
                     // CharacterClassEscape :: [+UnicodeMode] p{ UnicodePropertyValueExpression }
                     // CharacterClassEscape :: [+UnicodeMode] P{ UnicodePropertyValueExpression }
@@ -1431,44 +1340,16 @@ where
     }
 
     // AtomEscape
-    fn consume_atom_escape(&mut self) -> Result<ir::Node, Error> {
-        let Some(c) = self.peek() else {
-            return error("Incomplete escape");
-        };
+    fn consume_atom_escape(&mut self, c: u32) -> Result<ir::Node, Error> {
+        let unicode = self.flags.unicode_or_unicode_sets();
+        // AtomEscape :: CharacterClassEscape :: one of d D s S w W
+        if let Some(cps) = self.try_consume_class_escape(c) {
+            return Ok(ir::Node::Bracket(BracketContents { invert: false, cps }));
+        }
         match to_char_sat(c) {
-            'd' | 'D' => {
-                self.consume(c);
-                Ok(make_bracket_class(
-                    CharacterClassType::Digits,
-                    c == 'd' as u32,
-                    self.flags.icase,
-                    self.flags.unicode_or_unicode_sets(),
-                ))
-            }
-
-            's' | 'S' => {
-                self.consume(c);
-                Ok(make_bracket_class(
-                    CharacterClassType::Spaces,
-                    c == 's' as u32,
-                    self.flags.icase,
-                    self.flags.unicode_or_unicode_sets(),
-                ))
-            }
-
-            'w' | 'W' => {
-                self.consume(c);
-                Ok(make_bracket_class(
-                    CharacterClassType::Words,
-                    c == 'w' as u32,
-                    self.flags.icase,
-                    self.flags.unicode_or_unicode_sets(),
-                ))
-            }
-
             // ClassEscape :: CharacterClassEscape :: [+UnicodeMode] p{ UnicodePropertyValueExpression }
             // ClassEscape :: CharacterClassEscape :: [+UnicodeMode] P{ UnicodePropertyValueExpression }
-            'p' | 'P' if self.flags.unicode_or_unicode_sets() => {
+            'p' | 'P' if unicode => {
                 self.consume(c);
                 let negate = c == 'P' as u32;
                 let property_escape = self.try_consume_unicode_property_escape()?;
@@ -1479,16 +1360,9 @@ where
                             // For \P (inverted): complement before expansion so that case
                             // variants of the complement are included (existential quantifier).
                             if negate {
-                                cps = unicode::add_icase_code_points(
-                                    cps.inverted(),
-                                    self.flags.unicode_or_unicode_sets(),
-                                );
-                            } else {
-                                cps = unicode::add_icase_code_points(
-                                    cps,
-                                    self.flags.unicode_or_unicode_sets(),
-                                );
+                                cps = cps.inverted();
                             }
+                            cps = unicode::add_icase_code_points(cps, unicode);
                             Ok(ir::Node::Bracket(BracketContents { invert: false, cps }))
                         } else {
                             Ok(ir::Node::Bracket(BracketContents {
@@ -1508,18 +1382,6 @@ where
 
             // [+UnicodeMode] DecimalEscape
             // Note: This is a backreference.
-            '1'..='9' if self.flags.unicode_or_unicode_sets() => {
-                match self.try_consume_decimal_integer_literal().unwrap() {
-                    Some(group) if group <= self.group_count_max as usize => {
-                        Ok(ir::Node::BackRef {
-                            group: group as u32,
-                            icase: self.flags.icase,
-                        })
-                    }
-                    _ => error("Invalid character escape"),
-                }
-            }
-
             // [~UnicodeMode] DecimalEscape but only if the CapturingGroupNumber of DecimalEscape
             //    is ≤ CountLeftCapturingParensWithin(the Pattern containing DecimalEscape)
             // Note: This could be either a backreference, a legacy octal escape or an identity escape.
@@ -1532,6 +1394,7 @@ where
                             icase: self.flags.icase,
                         })
                     }
+                    _ if unicode => error("Invalid character escape"),
                     _ => {
                         self.input = input;
                         let c = self.consume_character_escape()?;
@@ -1541,7 +1404,7 @@ where
             }
 
             // [+NamedCaptureGroups] k GroupName
-            'k' if self.flags.unicode_or_unicode_sets() || !self.named_captures.is_empty() => {
+            'k' if unicode || !self.named_captures.is_empty() => {
                 // The sequence `\k` must be the start of a backreference to a named capture group.
                 // Note multiple capture groups may have the same name; we must map all of them to their indices.
                 self.consume('k');
