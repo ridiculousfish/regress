@@ -1301,13 +1301,15 @@ where
                 match property_escape {
                     PropertyEscapeKind::CharacterClass(mut cps) => {
                         if self.flags.icase {
-                            // Per ES2024: apply SimpleCaseFolding to the property set first.
-                            // For \P (inverted): complement before expansion so that case
-                            // variants of the complement are included (existential quantifier).
-                            if negate {
+                            // u mode complements before case expansion; v mode
+                            // complements the case-closed property instead.
+                            if negate && !self.flags.unicode_sets {
                                 cps = cps.inverted();
                             }
                             cps = unicode::add_icase_code_points(cps, unicode);
+                            if negate && self.flags.unicode_sets {
+                                cps = cps.inverted();
+                            }
                             Ok(ir::Node::Bracket(BracketContents { invert: false, cps }))
                         } else {
                             Ok(ir::Node::Bracket(BracketContents {

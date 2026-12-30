@@ -3571,3 +3571,26 @@ fn unicode_sets_triple_ampersand() {
         regex.test_fails("a");
     });
 }
+
+#[test]
+fn unicode_sets_negated_property_ignore_case() {
+    test_with_configs_no_ascii(|tc| {
+        for property in ["Lowercase_Letter", "Ll", "Uppercase_Letter"] {
+            for pattern in [format!(r"\P{{{property}}}"), format!(r"[\P{{{property}}}]")] {
+                let unicode = tc.compilef(&pattern, "iu");
+                let sets = tc.compilef(&pattern, "iv");
+                for letter in ["a", "A", "é", "É", "ſ", "S", "K", "k"] {
+                    unicode.test_succeeds(letter);
+                    sets.test_fails(letter);
+                }
+                for other in ["1", "!", "😀"] {
+                    sets.test_succeeds(other);
+                }
+            }
+        }
+        tc.compilef(r"[^\P{Lowercase_Letter}]", "iv")
+            .test_succeeds("a");
+        tc.compilef(r"\P{Lowercase_Letter}", "v").test_fails("a");
+        tc.compilef(r"\P{Lowercase_Letter}", "v").test_succeeds("A");
+    });
+}
