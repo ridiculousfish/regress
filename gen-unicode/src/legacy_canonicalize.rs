@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use crate::{DeltaBlock, FoldPair, GenUnicode};
+use crate::{DeltaBlock, FoldPair, GenUnicode, hex};
 
 impl GenUnicode {
     /// Generate the table for [Canonicalize] without the u or v flags.
@@ -47,8 +47,8 @@ impl GenUnicode {
         let mut lines = Vec::new();
         for db in &delta_blocks {
             lines.push(format!(
-                "FoldRange::from({start:#04X}, {length}, {delta}, {modulo}),",
-                start = db.first().orig,
+                "FoldRange::from({start}, {length}, {delta}, {modulo}),",
+                start = hex(db.first().orig),
                 length = db.length(),
                 delta = db.delta(),
                 modulo = db.stride().unwrap_or(1),

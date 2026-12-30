@@ -1,6 +1,7 @@
 //! Regex compiler back-end: transforms IR into a CompiledRegex
 
 use crate::bytesearch::{ByteArraySet, TruncatedAsciiBitmap};
+use crate::codepointset::CodePointString;
 use crate::insn::{
     CompiledRegex, InlineLoopBounds, Insn, LoopBounds, MAX_CHAR_SET_LENGTH,
     MAX_INLINE_BYTE_SEQ_LENGTH, pack_char_set,
@@ -192,7 +193,11 @@ impl Emitter {
 
     /// Lower a `Node::StringSet` to a right-leaning chain of `Insn::Alt` over the
     /// alternatives.
-    fn emit_string_set(&mut self, alternatives: &[Box<[u32]>], icase: bool) -> Result<(), Error> {
+    fn emit_string_set(
+        &mut self,
+        alternatives: &[CodePointString],
+        icase: bool,
+    ) -> Result<(), Error> {
         let Some((last, priors)) = alternatives.split_last() else {
             // Empty string sets always fail.
             self.emit_insn(Insn::JustFail);

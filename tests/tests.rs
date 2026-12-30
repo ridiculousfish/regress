@@ -141,6 +141,12 @@ fn group_modifiers_tc(tc: TestConfig) {
     assert!(re.find("FOObar").is_some());
     assert!(re.find("FOOBAR").is_none());
 
+    // Each closing paren restores the enclosing group's flags.
+    let re = tc.compile(r"(?i-s:a(?s-i:b.)c)d");
+    re.test_succeeds("Ab\nCd");
+    re.test_fails("AB\nCd");
+    re.test_fails("Ab\nCD");
+
     let re = tc.compile(r"(?s:.)a");
     assert_eq!(re.match1f("\na"), "\na");
 
@@ -1994,6 +2000,10 @@ fn test_invalid_quantifier_loop() {
 
 fn test_invalid_quantifier_loop_tc(tc: TestConfig) {
     tc.test_match_fails(r#"\c*"#, "", "\n");
+    // Without a control letter, the backslash is literal and only c repeats.
+    tc.test_match_succeeds(r"^\c*$", "", "\\");
+    tc.test_match_succeeds(r"^\c{2}$", "", r"\cc");
+    tc.test_match_fails(r"^\c{2}$", "", r"\c\c");
 }
 
 #[test]
@@ -3136,6 +3146,18 @@ fn test_duplicate_named_groups_tc(tc: TestConfig) {
 #[test]
 fn test_duplicate_named_groups() {
     test_with_configs(test_duplicate_named_groups_tc)
+}
+
+#[test]
+fn named_backrefs_keep_capture_indices() {
+    // Names sort differently from their capture indices. Include an
+    // unnamed group and two spellings of the same name.
+    test_with_configs(|tc| {
+        let re = tc.compile(r"^(?<z>Z)(x)(?:(?<a>A)|(?<\u0061>B))(?<m>M)\k<a>\k<m>\k<z>$");
+        re.test_succeeds("ZxAMAMZ");
+        re.test_succeeds("ZxBMBMZ");
+        re.test_fails("ZxBMAMZ");
+    });
 }
 
 // Test that duplicates in the SAME alternative are still rejected

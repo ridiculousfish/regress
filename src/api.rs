@@ -430,6 +430,11 @@ impl Regex {
     where
         F: Into<Flags>,
     {
+        Self::from_str_flags(pattern, flags.into())
+    }
+
+    // Not generic, so that callers share the parser compiled in this crate.
+    fn from_str_flags(pattern: &str, flags: Flags) -> Result<Regex, Error> {
         Self::from_unicode(pattern.chars().map(u32::from), flags)
     }
 

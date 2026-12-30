@@ -1,12 +1,11 @@
 //! Support for quickly finding potential match locations.
 use crate::bytesearch::ByteBitmap;
-use crate::codepointset;
 use crate::insn::StartPredicate;
 use crate::ir;
 use crate::ir::Node;
 use crate::util::{add_utf8_first_bytes_to_bitmap, utf8_first_byte};
 #[cfg(not(feature = "std"))]
-use alloc::{boxed::Box, vec::Vec};
+use alloc::boxed::Box;
 use memchr::memmem;
 
 /// Check if a node is anchored to the start of the line/string.
@@ -29,240 +28,125 @@ fn is_start_anchored(n: &Node) -> bool {
     }
 }
 
-/// Convert the code point set to a first-byte bitmap.
-/// That is, make a list of all of the possible first bytes of every contained
-/// code point, and store that in a bitmap.
-fn cps_to_first_byte_bitmap(input: &codepointset::CodePointSet) -> Box<ByteBitmap> {
-    let mut bitmap = Box::<ByteBitmap>::default();
-    for iv in input.intervals() {
-        add_utf8_first_bytes_to_bitmap(*iv, &mut bitmap);
-    }
-    bitmap
-}
-
-/// The "IR" for a start predicate.
-enum AbstractStartPredicate {
+/// What a match can begin with, accumulated over a walk of the tree.
+/// Tracks both a set of first bytes and a shared literal prefix. The prefix
+/// makes a better search, and the set is the fallback once the prefix is lost.
+#[derive(Default)]
+struct First<'a> {
+    bytes: ByteBitmap,
+    /// None until the first consuming node. An empty slice means no shared prefix.
+    prefix: Option<&'a [u8]>,
     /// No predicate.
-    Arbitrary,
-
-    /// Sequence of non-empty bytes.
-    Sequence(Vec<u8>),
-
-    /// Set of bytes.
-    Set(Box<ByteBitmap>),
+    arbitrary: bool,
 }
 
-impl AbstractStartPredicate {
-    /// \return the disjunction of two predicates.
-    /// That is, a predicate that matches x OR y.
-    fn disjunction(x: Self, y: Self) -> Self {
-        match (x, y) {
-            (Self::Arbitrary, _) => Self::Arbitrary,
-            (_, Self::Arbitrary) => Self::Arbitrary,
-
-            (Self::Sequence(s1), Self::Sequence(s2)) => {
-                // Compute the length of the shared prefix.
-                let shared_len = s1.iter().zip(s2.iter()).take_while(|(a, b)| a == b).count();
-                debug_assert!(s1[..shared_len] == s2[..shared_len]);
-                if shared_len > 0 {
-                    // Use the shared prefix.
-                    Self::Sequence(s1[..shared_len].to_vec())
-                } else {
-                    // Use a set of their first byte.
-                    Self::Set(Box::new(ByteBitmap::new(&[s1[0], s2[0]])))
+impl<'a> First<'a> {
+    /// Add what this node can consume first. Return whether the node can
+    /// match the empty string, so what follows may also contribute first bytes.
+    /// Zero-width assertions consume nothing, so the nodes after them decide. A node that may match
+    /// the empty string contributes its own first bytes and lets the nodes after it add theirs.
+    fn add(&mut self, node: &'a Node) -> bool {
+        match node {
+            Node::ByteSequence(bytes) => {
+                let Some(&b) = bytes.first() else { return true };
+                self.bytes.set(b);
+                self.prefix = Some(match self.prefix {
+                    None => bytes,
+                    Some(prev) => {
+                        // Compute the length of the shared prefix.
+                        let shared = prev.iter().zip(bytes).take_while(|(a, b)| a == b).count();
+                        &prev[..shared]
+                    }
+                });
+                return false;
+            }
+            Node::ByteSet(bytes) => {
+                for &b in bytes {
+                    self.bytes.set(b);
                 }
             }
-
-            (Self::Set(mut s1), Self::Set(s2)) => {
-                s1.bitor(s2.as_ref());
-                Self::Set(s1)
+            Node::Char { c } => self.bytes.set(utf8_first_byte(*c)),
+            Node::CharSet(chars) => {
+                // Pick the first bytes out.
+                for &c in chars {
+                    self.bytes.set(utf8_first_byte(c));
+                }
             }
-
-            (Self::Set(mut s1), Self::Sequence(s2)) => {
-                // Add first byte to set.
-                s1.set(s2[0]);
-                Self::Set(s1)
+            // Brackets get a bitmap: add the possible first bytes of every contained code point.
+            Node::Bracket(bc) => {
+                // If our bracket is inverted, construct the set of code points not contained.
+                let storage;
+                let cps = if bc.invert {
+                    storage = bc.cps.inverted();
+                    &storage
+                } else {
+                    &bc.cps
+                };
+                for iv in cps.intervals() {
+                    add_utf8_first_bytes_to_bitmap(*iv, &mut self.bytes);
+                }
             }
+            // StringSets come from TC39 "sequence properties" and are very rare - not worth optimizing.
+            // MatchAny (aka .) is too common to do a fast prefix search for.
+            Node::Goal
+            | Node::BackRef { .. }
+            | Node::StringSet { .. }
+            | Node::MatchAny
+            | Node::MatchAnyExceptLineTerminator => self.arbitrary = true,
 
-            (Self::Sequence(s1), Self::Set(mut s2)) => {
-                s2.set(s1[0]);
-                Self::Set(s2)
+            // Assertions consume nothing.
+            Node::Empty
+            | Node::Anchor { .. }
+            | Node::WordBoundary { .. }
+            | Node::LookaroundAssertion { .. } => return true,
+
+            // A Cat collects the first bytes of its nodes up to and including the first one that
+            // must consume.
+            Node::Cat(nodes) => return nodes.iter().all(|n| self.add(n)),
+            // Capture groups delegate to their contents.
+            Node::CaptureGroup { contents, .. } => return self.add(contents),
+            Node::Loop { loopee, quant, .. } | Node::Loop1CharBody { loopee, quant } => {
+                return self.add(loopee) || quant.min == 0;
+            }
+            // This one is interesting - we compute the disjunction of the predicates of our arms.
+            // Visit every arm, even if one can match empty. Walk the
+            // right-leaning chain iteratively as it can be thousands deep.
+            Node::Alt(..) => {
+                let mut rest = node;
+                let mut nullable = false;
+                while let Node::Alt(left, right) = rest {
+                    nullable |= self.add(left);
+                    rest = right;
+                }
+                return self.add(rest) || nullable;
             }
         }
+        // These nodes contribute first bytes but no literal prefix.
+        self.prefix = Some(&[]);
+        false
     }
 
     /// Resolve ourselves to a concrete start predicate.
-    fn resolve_to_insn(self) -> StartPredicate {
-        match self {
-            Self::Arbitrary => StartPredicate::Arbitrary,
-            Self::Sequence(vals) => match vals.len() {
-                0 => StartPredicate::Arbitrary,
-                1 => StartPredicate::ByteSet1([vals[0]]),
-                _ => StartPredicate::ByteSeq(Box::new(memmem::Finder::new(&vals).into_owned())),
-            },
-            Self::Set(bm) => match bm.count_bits() {
-                0 => StartPredicate::Arbitrary,
-                1 => StartPredicate::ByteSet1(bm.as_array()),
-                2 => StartPredicate::ByteSet2(bm.as_array()),
-                3 => StartPredicate::ByteSet3(bm.as_array()),
-                _ => StartPredicate::ByteBracket(*bm),
-            },
-        }
-    }
-}
-
-/// What a node can consume first.
-struct First {
-    /// The predicate for the first byte a match of the node consumes, or None if the node never
-    /// consumes anything.
-    pred: Option<AbstractStartPredicate>,
-
-    /// Whether the node can match without consuming anything, so that what follows it may
-    /// supply the first byte.
-    nullable: bool,
-}
-
-impl First {
-    fn consumes(pred: AbstractStartPredicate) -> Self {
-        First {
-            pred: Some(pred),
-            nullable: false,
-        }
-    }
-
-    fn zero_width() -> Self {
-        First {
-            pred: None,
-            nullable: true,
-        }
-    }
-
-    fn arbitrary() -> Self {
-        Self::consumes(AbstractStartPredicate::Arbitrary)
-    }
-
-    /// \return what an alternation of self and other can consume first.
-    fn or(self, other: First) -> First {
-        First {
-            pred: union(self.pred, other.pred),
-            nullable: self.nullable || other.nullable,
-        }
-    }
-}
-
-/// \return the disjunction of two optional predicates, where None contributes nothing.
-fn union(
-    x: Option<AbstractStartPredicate>,
-    y: Option<AbstractStartPredicate>,
-) -> Option<AbstractStartPredicate> {
-    match (x, y) {
-        (None, y) => y,
-        (x, None) => x,
-        (Some(x), Some(y)) => Some(AbstractStartPredicate::disjunction(x, y)),
-    }
-}
-
-/// Compute what a node can begin by consuming.
-/// Zero-width assertions consume nothing, so the nodes after them decide. A node that may match
-/// the empty string contributes its own first bytes and lets the nodes after it add theirs.
-fn compute_first(n: &Node) -> First {
-    match n {
-        Node::ByteSequence(bytevec) if bytevec.is_empty() => First::zero_width(),
-        Node::ByteSequence(bytevec) => {
-            First::consumes(AbstractStartPredicate::Sequence(bytevec.clone()))
-        }
-        Node::ByteSet(bytes) => First::consumes(AbstractStartPredicate::Set(Box::new(
-            ByteBitmap::new(bytes),
-        ))),
-
-        Node::Empty => First::zero_width(),
-        Node::Goal => First::arbitrary(),
-        Node::BackRef { .. } => First::arbitrary(),
-
-        Node::Char { c } => {
-            First::consumes(AbstractStartPredicate::Set(Box::new(ByteBitmap::new(&[
-                utf8_first_byte(*c),
-            ]))))
-        }
-
-        Node::CharSet(chars) => {
-            // Pick the first bytes out.
-            let bytes = chars
-                .iter()
-                .map(|&c| utf8_first_byte(c))
-                .collect::<Vec<_>>();
-            First::consumes(AbstractStartPredicate::Set(Box::new(ByteBitmap::new(
-                &bytes,
-            ))))
-        }
-
-        // StringSets come from TC39 "sequence properties" and are very rare - not worth optimizing.
-        Node::StringSet { .. } => First::arbitrary(),
-
-        // MatchAny (aka .) is too common to do a fast prefix search for.
-        Node::MatchAny => First::arbitrary(),
-        Node::MatchAnyExceptLineTerminator => First::arbitrary(),
-
-        // Assertions consume nothing.
-        Node::Anchor { .. } => First::zero_width(),
-        Node::WordBoundary { .. } => First::zero_width(),
-        Node::LookaroundAssertion { .. } => First::zero_width(),
-
-        // A Cat collects the first bytes of its nodes up to and including the first one that
-        // must consume.
-        Node::Cat(nodes) => {
-            let mut pred = None;
-            for node in nodes {
-                let first = compute_first(node);
-                pred = union(pred, first.pred);
-                if !first.nullable {
-                    return First {
-                        pred,
-                        nullable: false,
-                    };
-                }
+    fn resolve(self) -> StartPredicate {
+        match self.prefix {
+            Some(&[b]) => return StartPredicate::ByteSet1([b]),
+            Some(bytes) if !bytes.is_empty() => {
+                return StartPredicate::ByteSeq(Box::new(memmem::Finder::new(bytes).into_owned()));
             }
-            First {
-                pred,
-                nullable: true,
-            }
+            _ => {}
         }
 
-        // Capture groups delegate to their contents.
-        Node::CaptureGroup { contents, .. } => compute_first(contents),
-
-        Node::Loop { loopee, quant, .. } | Node::Loop1CharBody { loopee, quant } => {
-            let first = compute_first(loopee);
-            First {
-                pred: first.pred,
-                nullable: first.nullable || quant.min == 0,
-            }
+        // Use the same array for all three small set sizes.
+        let count = self.bytes.count_bits();
+        if count > 3 {
+            return StartPredicate::ByteBracket(self.bytes);
         }
-
-        // This one is interesting - we compute the disjunction of the predicates of our two arms.
-        // A list of alternatives is a chain leaning right, and can be thousands deep: walk it
-        // rather than recurse down it.
-        Node::Alt(left, right) => {
-            let mut first = compute_first(left);
-            let mut rest = right.as_ref();
-            while let Node::Alt(left, right) = rest {
-                first = first.or(compute_first(left));
-                rest = right.as_ref();
-            }
-            first.or(compute_first(rest))
-        }
-
-        // Brackets get a bitmap.
-        Node::Bracket(bc) => {
-            // If our bracket is inverted, construct the set of code points not contained.
-            let storage;
-            let cps = if bc.invert {
-                storage = bc.cps.inverted();
-                &storage
-            } else {
-                &bc.cps
-            };
-            First::consumes(AbstractStartPredicate::Set(cps_to_first_byte_bitmap(cps)))
+        let [a, b, c] = self.bytes.as_array();
+        match count {
+            1 => StartPredicate::ByteSet1([a]),
+            2 => StartPredicate::ByteSet2([a, b]),
+            3 => StartPredicate::ByteSet3([a, b, c]),
+            _ => StartPredicate::Arbitrary,
         }
     }
 }
@@ -278,14 +162,12 @@ pub fn predicate_for_re(re: &ir::Regex) -> StartPredicate {
     }
 
     // A regex that can match the empty string can match at any position.
-    let first = compute_first(&re.node);
-    if first.nullable {
-        return StartPredicate::Arbitrary;
+    let mut first = First::default();
+    if first.add(&re.node) || first.arbitrary {
+        StartPredicate::Arbitrary
+    } else {
+        first.resolve()
     }
-    first
-        .pred
-        .unwrap_or(AbstractStartPredicate::Arbitrary)
-        .resolve_to_insn()
 }
 
 #[cfg(feature = "utf16")]
@@ -395,7 +277,7 @@ mod units {
         }
     }
 
-    /// Compute any start predicate for a node, as `compute_first`
+    /// Compute any start predicate for a node, as `First::add`
     /// does for bytes. None means the node is zero-width.
     fn compute(n: &Node) -> Option<Units> {
         let arbitrary = Some(Units::Arbitrary);
@@ -739,6 +621,12 @@ mod tests {
         assert_eq!(pred(r"(?:abc)?abd", ""), seq("ab"));
         assert_eq!(pred(r"(?:ab)*abc", ""), seq("ab"));
         assert_eq!(pred(r"(?:ab)?ac", ""), set(b"a"));
+
+        // A nullable arm lets the next node contribute, but every other arm
+        // must still participate, even after the shared prefix is lost.
+        assert_eq!(pred(r"(?:|abc|abd)abe", ""), seq("ab"));
+        assert_eq!(pred(r"(?:|abc|[bc]|def)egg", ""), set(b"abcde"));
+        assert_eq!(pred(r"(?:[bc]|ab|ac)", ""), set(b"abc"));
 
         // An arbitrary first byte absorbs the rest.
         assert_eq!(pred(r".?a", ""), "any");

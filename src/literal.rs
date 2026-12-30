@@ -136,7 +136,7 @@ mod tests {
 
         // 's' unfolds to include U+017F (LATIN SMALL LETTER LONG S), so its
         // non-ASCII unfold lowers to a CharSet preserving unfold order.
-        let expected = unicode::unfold_char(b's' as u32);
+        let expected = unicode::expand_code_point(b's' as u32, true, true);
         assert!(expected.len() > 1 && expected.iter().any(|&c| c > 0x7F));
         assert_eq!(lower("s", true, true), &[Piece::CharSet(expected)]);
 

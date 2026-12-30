@@ -1,4 +1,4 @@
-use codegen::Scope;
+use codegen::{Function, Scope};
 use std::{fs::OpenOptions, io::Write};
 use ucd_parse::{
     CaseFold, Codepoints, CoreProperty, DerivedNormalizationProperty, EmojiProperty, Property,
@@ -11,21 +11,32 @@ mod binary_properties;
 mod case_folding;
 mod general_category_values;
 mod legacy_canonicalize;
+mod property_map;
 mod scripts;
 mod string_properties;
 
 // Should match unicode.rs.
 const CODE_POINT_BITS: u32 = 20;
-const LENGTH_BITS: u32 = 32 - CODE_POINT_BITS;
+const CLIENT_BITS: u32 = 4;
+const LENGTH_BITS: u32 = 32 - CODE_POINT_BITS - CLIENT_BITS;
 
-// Our length is stored with a bias of -1, so no need to subtract 1.
+// The longest block a FoldRange holds. Its length is stored minus 1, so 8 bits hold up to 256.
 const MAX_LENGTH: u32 = 1 << LENGTH_BITS;
 
 const UCD_PATH: &str = "/tmp/ucd-17.0.0";
 
+/// Format a code point as Rust hex, like `0x00A9`, the way Unicode writes `U+00A9`.
+pub(crate) fn hex(cp: u32) -> String {
+    format!("0x{cp:04X}")
+}
+
 pub(crate) struct GenUnicode {
     pub(crate) scope: Scope,
     pub(crate) scope_tests: Scope,
+    /// Binary properties and general categories.
+    pub(crate) property_intervals: Vec<property_map::Property>,
+    /// Scripts and script extensions.
+    pub(crate) script_intervals: Vec<property_map::Property>,
     pub(crate) case_folds: Vec<CaseFold>,
     pub(crate) property_value_aliases: Vec<PropertyValueAlias>,
     pub(crate) scripts: Vec<Script>,
@@ -44,6 +55,8 @@ fn main() {
     let mut r#gen = GenUnicode {
         scope: Scope::new(),
         scope_tests: Scope::new(),
+        property_intervals: Vec::new(),
+        script_intervals: Vec::new(),
         case_folds: parse(UCD_PATH).expect("could not parse CaseFolding.txt"),
         property_value_aliases: parse(UCD_PATH).expect("could not parse PropertyValueAliases.txt"),
         scripts: parse(UCD_PATH).expect("could not parse Scripts.txt"),
@@ -90,7 +103,12 @@ fn main() {
         .expect("Failed to write to tests file");
 
     r#gen.scope.import("crate::unicode", "FoldRange");
+    r#gen.scope.import("crate::codepointset", "CodePointSet");
     r#gen.scope.import("crate::codepointset", "Interval");
+    r#gen.scope.import("crate::packed_names", "lookup_name");
+    r#gen.scope.import("crate::property_map", "PropertyMap");
+    r#gen.scope.import("crate::sequences", "Ends");
+    r#gen.scope.import("crate::sequences", "SequenceRange");
 
     r#gen.generate_binary_properties();
     r#gen.generate_case_folds();
@@ -105,6 +123,12 @@ fn main() {
 
     r#gen.generate_binary_properties_tests();
     r#gen.generate_general_category_tests();
+    r#gen.generate_string_properties_tests();
+
+    let properties = std::mem::take(&mut r#gen.property_intervals);
+    r#gen.write_property_map("PROPERTY_MAP", "property", &properties);
+    let scripts = std::mem::take(&mut r#gen.script_intervals);
+    r#gen.write_property_map("SCRIPT_MAP", "script", &scripts);
 
     file_unicode_tables
         .write_all(r#gen.scope.to_string().as_bytes())
@@ -127,6 +151,33 @@ fn main() {
         .arg(file_tests_path)
         .output()
         .expect("Failed to run 'cargo fmt' on tests file");
+}
+
+/// Group names by byte length so we only need one count per length.
+fn name_lookup(function: &str, ty: &str, mut names: Vec<(&str, &str)>) -> Function {
+    names.retain(|(name, _)| !name.is_empty());
+    names.sort_unstable_by_key(|&(name, _)| (name.len(), name));
+    assert!(
+        names.windows(2).all(|w| w[0].0 != w[1].0),
+        "duplicate name in {ty}"
+    );
+
+    let mut counts = vec![0; names.last().unwrap().0.len() + 1];
+    for (name, _) in &names {
+        counts[name.len()] += 1;
+    }
+    let mut f = Function::new(function);
+    f.vis("pub(crate)")
+        .arg("s", "&str")
+        .ret(format!("Option<{ty}>"))
+        .line(format!("use {ty}::*;"))
+        .line(format!("const COUNTS: &[u8] = &{counts:?};"))
+        .line("lookup_name!(s, COUNTS,");
+    for (name, variant) in names {
+        f.line(format!("    ({name:?}, {variant}),"));
+    }
+    f.line(")");
+    f
 }
 
 /// Merge sorted code point ranges into a minimal set of disjoint, non-abutting ranges.
@@ -238,7 +289,7 @@ impl DeltaBlock {
         if self.folds.is_empty() {
             // New block.
             true
-        } else if fp.orig - self.first().orig > MAX_LENGTH {
+        } else if fp.orig - self.first().orig >= MAX_LENGTH {
             // Length would be too big.
             false
         } else if self.delta() != fp.delta() {
@@ -260,32 +311,6 @@ impl DeltaBlock {
     }
 }
 
-/// Format code points
-pub(crate) fn format_interval_table(name: &str, codepoints: &[(u32, u32)]) -> String {
-    // Verify ranges are sorted and non-overlapping
-    for window in codepoints.windows(2) {
-        let (_, prev_end) = window[0];
-        let (next_start, _) = window[1];
-        assert!(
-            prev_end < next_start,
-            "{}: ranges overlap or abut: {:?}",
-            name,
-            window
-        );
-    }
-
-    format!(
-        "const {}: [Interval; {}] = [{}];",
-        name,
-        codepoints.len(),
-        codepoints
-            .iter()
-            .map(|(first, last)| format!("Interval::new({}, {}),", first, last))
-            .collect::<Vec<String>>()
-            .join("")
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -298,5 +323,20 @@ mod tests {
         ranges.sort();
         merge_sorted_ranges(&mut ranges);
         assert_eq!(ranges, vec![(1024, 1327)]);
+    }
+
+    #[test]
+    fn delta_block_grows_to_max_length() {
+        let fp = |orig| FoldPair {
+            orig,
+            folded: orig + 1,
+        };
+        let mut db = DeltaBlock::create(fp(0));
+        for orig in 1..MAX_LENGTH {
+            assert!(db.can_append(fp(orig)));
+            db.append(fp(orig));
+        }
+        assert_eq!(db.length(), MAX_LENGTH as usize);
+        assert!(!db.can_append(fp(MAX_LENGTH)));
     }
 }

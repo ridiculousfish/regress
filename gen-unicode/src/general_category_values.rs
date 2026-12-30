@@ -1,4 +1,4 @@
-use crate::{GenUnicode, codepoints_to_range, format_interval_table, merge_sorted_ranges};
+use crate::{GenUnicode, codepoints_to_range, merge_sorted_ranges};
 use codegen::{Block, Enum, Function};
 use std::collections::HashMap;
 
@@ -11,22 +11,15 @@ impl GenUnicode {
             .derive("Clone")
             .derive("Copy");
 
-        let mut as_ranges_fn = Function::new("general_category_property_value_ranges");
-        as_ranges_fn
-            .vis("pub(crate)")
-            .arg("value", "&UnicodePropertyValueGeneralCategory")
-            .ret("&'static [Interval]")
-            .line("use UnicodePropertyValueGeneralCategory::*;");
-        let mut as_ranges_fn_match_block = Block::new("match value");
+        let mut names = Vec::new();
 
-        let mut property_from_str_fn =
-            Function::new("unicode_property_value_general_category_from_str");
-        property_from_str_fn
-            .arg("s", "&str")
-            .ret("Option<UnicodePropertyValueGeneralCategory>")
-            .vis("pub")
-            .line("use UnicodePropertyValueGeneralCategory::*;");
-        let mut property_from_str_fn_match_block = Block::new("match s");
+        // PROPERTY_MAP numbers the binary properties first, then the general
+        // categories in enum order. This is the number of the first category, so
+        // a category's number is `first_number + category as u16`.
+        let first_number = self.property_intervals.len();
+        property_enum.doc(format!(
+            "The number of a stored category in PROPERTY_MAP is {first_number} plus its enum value."
+        ));
 
         for (alias0, alias1, orig_name, name) in GENERAL_CATEGORY_VALUES {
             let mut codepoints = Vec::new();
@@ -40,95 +33,59 @@ impl GenUnicode {
             codepoints.sort();
             merge_sorted_ranges(&mut codepoints);
 
-            self.scope.raw(format_interval_table(
-                &orig_name.to_uppercase(),
-                &codepoints,
-            ));
-
-            self.scope
-                .new_fn(format!("{}_ranges", orig_name.to_lowercase()))
-                .vis("pub(crate)")
-                .ret("&'static [Interval]")
-                .line(format!("&{}", orig_name.to_uppercase()))
-                .doc(format!(
-                    "Return the code point ranges of the '{}' Unicode property.",
-                    orig_name
-                ));
+            self.property_intervals
+                .push((orig_name.to_uppercase(), codepoints));
 
             property_enum.new_variant(*name);
 
-            as_ranges_fn_match_block.line(format!(
-                "{} => {}_ranges(),",
-                name,
-                orig_name.to_lowercase()
-            ));
-
-            property_from_str_fn_match_block.line(if alias0.is_empty() {
-                format!("\"{}\" | \"{}\" => Some({}),", alias1, orig_name, name)
-            } else {
-                format!(
-                    "\"{}\" | \"{}\" | \"{}\" => Some({}),",
-                    alias0, alias1, orig_name, name
-                )
-            });
+            names.extend([*alias0, *alias1, *orig_name].map(|key| (key, *name)));
         }
 
+        let mut code_points_fn = Function::new("general_category_property_value_code_points");
+        code_points_fn
+            .vis("pub(crate)")
+            .arg("value", "UnicodePropertyValueGeneralCategory")
+            .ret("CodePointSet")
+            .line("use UnicodePropertyValueGeneralCategory::*;");
+        let mut match_block = Block::new("let members: &[u16] = match value");
+
+        // These are unions of the categories above, so they are left out of the map.
         for (alias0, alias1, orig_name, name, _, alias1_names) in GENERAL_CATEGORY_VALUES_DERIVED {
-            let alias1_strings: Vec<&str> = alias1_names.split(',').collect();
-
-            let mut codepoints = Vec::new();
-
-            for row in &self.derived_general_category {
-                if alias1_strings.contains(&row.general_category.as_str()) {
-                    codepoints.push(codepoints_to_range(&row.codepoints));
-                }
-            }
-
-            codepoints.sort();
-            merge_sorted_ranges(&mut codepoints);
-
-            self.scope.raw(format_interval_table(
-                &orig_name.to_uppercase(),
-                &codepoints,
-            ));
-
-            self.scope
-                .new_fn(format!("{}_ranges", orig_name.to_lowercase()))
-                .vis("pub(crate)")
-                .ret("&'static [Interval]")
-                .line(format!("&{}", orig_name.to_uppercase()))
-                .doc(format!(
-                    "Return the code point ranges of the '{}' Unicode property.",
-                    orig_name
-                ));
+            let members: Vec<String> = alias1_names
+                .split(',')
+                .map(|member| {
+                    let (_, _, _, name) = GENERAL_CATEGORY_VALUES
+                        .iter()
+                        .find(|(_, alias1, _, _)| *alias1 == member)
+                        .expect("unknown general category");
+                    format!("{first_number} + {name} as u16")
+                })
+                .collect();
 
             property_enum.new_variant(*name);
 
-            as_ranges_fn_match_block.line(format!(
-                "{} => {}_ranges(),",
-                name,
-                orig_name.to_lowercase()
-            ));
+            match_block.line(format!("{} => &[{}],", name, members.join(", ")));
 
-            property_from_str_fn_match_block.line(if alias0.is_empty() {
-                format!("\"{}\" | \"{}\" => Some({}),", alias1, orig_name, name)
-            } else {
-                format!(
-                    "\"{}\" | \"{}\" | \"{}\" => Some({}),",
-                    alias0, alias1, orig_name, name
-                )
-            });
+            names.extend([*alias0, *alias1, *orig_name].map(|key| (key, *name)));
         }
 
-        as_ranges_fn.push_block(as_ranges_fn_match_block);
-
-        property_from_str_fn_match_block.line("_ => None,");
-        property_from_str_fn.push_block(property_from_str_fn_match_block);
+        match_block
+            .line(format!(
+                "_ => return PROPERTY_MAP.code_points(&[{first_number} + value as u16]),"
+            ))
+            .after(";");
+        code_points_fn
+            .push_block(match_block)
+            .line("PROPERTY_MAP.code_points(members)");
 
         self.scope
-            .push_fn(as_ranges_fn)
+            .push_fn(code_points_fn)
             .push_enum(property_enum)
-            .push_fn(property_from_str_fn);
+            .push_fn(crate::name_lookup(
+                "unicode_property_value_general_category_from_str",
+                "UnicodePropertyValueGeneralCategory",
+                names,
+            ));
     }
 
     pub(crate) fn generate_general_category_tests(&mut self) {

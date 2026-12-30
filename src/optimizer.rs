@@ -45,78 +45,6 @@ pub enum PassAction {
     Replace(Node),
 }
 
-#[derive(Debug)]
-struct Pass<'a, F>
-where
-    F: FnMut(&mut Node, &Walk) -> PassAction,
-{
-    // The function.
-    func: &'a mut F,
-
-    // Whether this pass has changed anything.
-    changed: bool,
-
-    // If the regex is in unicode mode.
-    unicode: bool,
-}
-
-impl<'a, F> Pass<'a, F>
-where
-    F: FnMut(&mut Node, &Walk) -> PassAction,
-{
-    fn new(func: &'a mut F, unicode: bool) -> Self {
-        Pass {
-            func,
-            changed: false,
-            unicode,
-        }
-    }
-
-    fn run_postorder(&mut self, start: &mut Node) {
-        walk_mut(
-            true,
-            self.unicode,
-            start,
-            &mut |n: &mut Node, walk: &mut Walk| match (self.func)(n, walk) {
-                PassAction::Keep => {}
-                PassAction::Modified => {
-                    self.changed = true;
-                }
-                PassAction::Remove => {
-                    *n = Node::Empty;
-                    self.changed = true;
-                }
-                PassAction::Replace(newnode) => {
-                    *n = newnode;
-                    self.changed = true;
-                }
-            },
-        )
-    }
-
-    fn run_to_fixpoint(&mut self, n: &mut Node) {
-        debug_assert!(!self.changed, "Pass has already been run");
-        loop {
-            self.changed = false;
-            self.run_postorder(n);
-            if !self.changed {
-                break;
-            }
-        }
-    }
-}
-
-/// Run a "pass" on a regex, which is a function that takes a Node and maybe
-/// returns a new node. \return true if something changed, false if nothing did.
-fn run_pass<F>(r: &mut Regex, func: &mut F) -> bool
-where
-    F: FnMut(&mut Node, &Walk) -> PassAction,
-{
-    let mut p = Pass::new(func, r.flags.unicode_or_unicode_sets());
-    p.run_to_fixpoint(&mut r.node);
-    p.changed
-}
-
 // Here are some optimizations we support.
 
 // Remove empty Nodes.
@@ -509,20 +437,34 @@ fn simplify_brackets(n: &mut Node, _walk: &Walk) -> PassAction {
 }
 
 pub fn optimize(r: &mut Regex) {
-    run_pass(r, &mut simplify_brackets);
-    loop {
-        let mut changed = false;
-        changed |= run_pass(r, &mut decat);
-        changed |= run_pass(r, &mut unroll_loops);
-        changed |= run_pass(r, &mut promote_1char_loops);
+    // Use function pointers so all passes share one copy of the tree walk.
+    let passes: &[fn(&mut Node, &Walk) -> PassAction] = &[
+        simplify_brackets,
+        decat,
+        unroll_loops,
+        promote_1char_loops,
         #[cfg(not(feature = "utf16"))]
-        {
-            changed |= run_pass(r, &mut form_literal_bytes);
-        }
-        changed |= run_pass(r, &mut remove_empties);
-        changed |= run_pass(r, &mut propagate_early_fails);
-        if !changed {
-            break;
+        form_literal_bytes,
+        remove_empties,
+        propagate_early_fails,
+    ];
+    let unicode = r.flags.unicode_or_unicode_sets();
+    for pass in passes {
+        // Run each pass to a fixed point before starting the next.
+        loop {
+            let mut changed = false;
+            walk_mut(true, unicode, &mut r.node, &mut |node, walk| {
+                match pass(node, walk) {
+                    PassAction::Keep => return,
+                    PassAction::Modified => {}
+                    PassAction::Remove => *node = Node::Empty,
+                    PassAction::Replace(new_node) => *node = new_node,
+                }
+                changed = true;
+            });
+            if !changed {
+                break;
+            }
         }
     }
 }

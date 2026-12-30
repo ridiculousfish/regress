@@ -1,23 +1,30 @@
-use crate::codepointset::{CodePointSet, Interval};
+use crate::codepointset::{CodePointSet, CodePointString, Interval};
+use crate::sequences;
 use crate::unicodetables::{
-    FOLDS, LEGACY_CANONICALIZE, binary_property_ranges, general_category_property_value_ranges,
-    script_extensions_value_ranges, script_value_ranges, string_property_sets,
-    unicode_property_binary_from_str, unicode_property_value_general_category_from_str,
-    unicode_property_value_script_from_str, unicode_string_property_from_str,
+    FOLDS, LEGACY_CANONICALIZE, PROPERTY_MAP, UnicodePropertyBinary, binary_property_code_points,
+    general_category_property_value_code_points, script_extensions_value_code_points,
+    script_value_code_points, string_property_sequences, unicode_property_binary_from_str,
+    unicode_property_value_general_category_from_str, unicode_property_value_script_from_str,
 };
 use crate::util::SliceHelp;
 #[cfg(not(feature = "std"))]
 use alloc::vec::Vec;
 use core::cmp::Ordering;
 
-// CodePointRange packs a code point and a length together into a u32.
+// CodePointRange packs a code point, a length, and a few bits for its client into a u32.
 // We currently do not need to store any information about code points in plane 16 (U+100000),
-// which are private use, so we only need 20 bits of code point storage;
-// the remaining 12 can be the length.
+// which are private use, so we only need 20 bits of code point storage.
 // The length is stored with a bias of -1, so the last codepoint may be obtained by adding the "length" and the first code point.
+//
+// From high to low: the first code point, the client bits, the length.
+// Searches read the first and last code points at every step, so those take the
+// ends of the word, where they are cheapest to extract.
 const CODE_POINT_BITS: u32 = 20;
-const LENGTH_BITS: u32 = 32 - CODE_POINT_BITS;
+const CLIENT_BITS: u32 = 4;
+const LENGTH_BITS: u32 = 32 - CODE_POINT_BITS - CLIENT_BITS;
 
+/// A nonempty range of up to 256 code points, with 4 bits of storage whose
+/// meaning is up to the client.
 #[derive(Copy, Clone, Debug)]
 pub struct CodePointRange(u32);
 
@@ -30,11 +37,14 @@ macro_rules! const_assert_true {
 
 impl CodePointRange {
     #[inline(always)]
-    pub const fn from(start: u32, len: u32) -> Self {
+    pub const fn from(start: u32, len: u32, client: u8) -> Self {
         const_assert_true!(start < (1 << CODE_POINT_BITS));
         const_assert_true!(len > 0 && len <= (1 << LENGTH_BITS));
         const_assert_true!((start + len - 1) < ((1 << CODE_POINT_BITS) - 1));
-        CodePointRange((start << LENGTH_BITS) | (len - 1))
+        const_assert_true!((client as u32) < (1 << CLIENT_BITS));
+        CodePointRange(
+            (start << (CLIENT_BITS + LENGTH_BITS)) | ((client as u32) << LENGTH_BITS) | (len - 1),
+        )
     }
 
     #[inline(always)]
@@ -42,10 +52,16 @@ impl CodePointRange {
         self.0 & ((1 << LENGTH_BITS) - 1)
     }
 
+    // \return the bits stored for the client.
+    #[inline(always)]
+    pub const fn client_bits(self) -> u32 {
+        (self.0 >> LENGTH_BITS) & ((1 << CLIENT_BITS) - 1)
+    }
+
     // \return the first codepoint in the range.
     #[inline(always)]
     pub const fn first(self) -> u32 {
-        self.0 >> LENGTH_BITS
+        self.0 >> (CLIENT_BITS + LENGTH_BITS)
     }
 
     // \return the last codepoint in the range.
@@ -55,29 +71,22 @@ impl CodePointRange {
     }
 }
 
-// The "extra" field contains a predicate mask in the low bits and a signed delta amount in the high bits.
-// A code point only transforms if its difference from the range base is 0 once masked.
-const PREDICATE_MASK_BITS: u32 = 4;
-
 pub(crate) struct FoldRange {
-    /// The range of codepoints.
-    pub(crate) range: CodePointRange,
+    /// The range of codepoints. The client bits hold the predicate mask:
+    /// a code point only transforms if its difference from the range base is 0 once masked.
+    range: CodePointRange,
 
-    /// Combination of the signed delta amount and predicate mask.
-    pub(crate) extra: i32,
+    /// The signed amount added to a code point to transform it.
+    delta: i32,
 }
 
 impl FoldRange {
     #[inline(always)]
     pub const fn from(start: u32, length: u32, delta: i32, modulo: u8) -> Self {
         const_assert_true!(modulo.is_power_of_two());
-        let mask = (modulo - 1) as i32;
-        const_assert_true!(mask < (1 << PREDICATE_MASK_BITS));
-        const_assert_true!(((delta << PREDICATE_MASK_BITS) >> PREDICATE_MASK_BITS) == delta);
-        let extra = mask | (delta << PREDICATE_MASK_BITS);
         FoldRange {
-            range: CodePointRange::from(start, length),
-            extra,
+            range: CodePointRange::from(start, length, modulo - 1),
+            delta,
         }
     }
     #[inline(always)]
@@ -92,12 +101,12 @@ impl FoldRange {
 
     #[inline(always)]
     fn delta(&self) -> i32 {
-        self.extra >> PREDICATE_MASK_BITS
+        self.delta
     }
 
     #[inline(always)]
     fn predicate_mask(&self) -> u32 {
-        (self.extra as u32) & ((1 << PREDICATE_MASK_BITS) - 1)
+        self.range.client_bits()
     }
 
     fn add_delta(&self, cu: u32) -> u32 {
@@ -137,57 +146,22 @@ impl FoldRange {
     }
 }
 
+fn fold_table(unicode: bool) -> &'static [FoldRange] {
+    if unicode {
+        &FOLDS
+    } else {
+        &LEGACY_CANONICALIZE
+    }
+}
+
 /// Implements the `Canonicalize` method from the [spec].
 ///
 /// [spec]: https://tc39.es/ecma262/#sec-runtime-semantics-canonicalize-ch
 pub(crate) fn fold_code_point(cu: u32, unicode: bool) -> u32 {
-    if unicode {
-        return fold(cu);
-    }
-    canonicalize_legacy(cu)
-}
-
-pub fn fold(cu: u32) -> u32 {
-    let searched = FOLDS.binary_search_by(|fr| {
-        if fr.first() > cu {
-            Ordering::Greater
-        } else if fr.last() < cu {
-            Ordering::Less
-        } else {
-            Ordering::Equal
-        }
-    });
-    if let Ok(index) = searched {
-        let fr: &FoldRange = if cfg!(feature = "prohibit-unsafe") {
-            FOLDS.get(index).expect("Invalid index")
-        } else {
-            unsafe { FOLDS.get_unchecked(index) }
-        };
-        fr.apply(cu)
-    } else {
-        cu
-    }
-}
-
-fn canonicalize_legacy(cu: u32) -> u32 {
-    let searched = LEGACY_CANONICALIZE.binary_search_by(|fr| {
-        if fr.first() > cu {
-            Ordering::Greater
-        } else if fr.last() < cu {
-            Ordering::Less
-        } else {
-            Ordering::Equal
-        }
-    });
-    if let Ok(index) = searched {
-        let fr: &FoldRange = if cfg!(feature = "prohibit-unsafe") {
-            LEGACY_CANONICALIZE.get(index).expect("Invalid index")
-        } else {
-            unsafe { LEGACY_CANONICALIZE.get_unchecked(index) }
-        };
-        fr.apply(cu)
-    } else {
-        cu
+    let table = fold_table(unicode);
+    match table.binary_search_by(|fr| fr.transformed_from().compare(cu)) {
+        Ok(i) => table[i].apply(cu),
+        Err(_) => cu,
     }
 }
 
@@ -274,65 +248,27 @@ fn unfold_interval(table: &[FoldRange], iv: Interval, recv: &mut CodePointSet) {
     }
 }
 
-/// \return all the characters which fold to c's fold.
-/// This is a linear search across all ranges.
-/// The result always contains c.
-pub fn unfold_char(c: u32) -> Vec<u32> {
-    let mut res = vec![c];
-    let fcp = fold(c);
-    if fcp != c {
-        res.push(fcp);
-    }
-    // TODO: optimize ASCII case.
-    for tr in FOLDS.iter() {
-        if !tr.transformed_to().contains(fcp) {
-            continue;
-        }
-        for cp in tr.transformed_from().codepoints() {
-            // TODO: this can be optimized.
-            let tcp = tr.apply(cp);
-            if tcp == fcp {
-                res.push(cp);
-            }
-        }
-    }
-    res.sort_unstable();
-    res.dedup();
-    res
-}
-
-pub(crate) fn unfold_legacy_char(c: u32) -> Vec<u32> {
-    let mut res = vec![c];
-    let fcp = canonicalize_legacy(c);
-    if fcp != c {
-        res.push(fcp);
-    }
-    for tr in LEGACY_CANONICALIZE.iter() {
-        if !tr.transformed_to().contains(fcp) {
-            continue;
-        }
-        for cp in tr.transformed_from().codepoints() {
-            let tcp = tr.apply(cp);
-            if tcp == fcp {
-                res.push(cp);
-            }
-        }
-    }
-    res.sort_unstable();
-    res.dedup();
-    res
-}
-
-/// Expand `c` into the code points a literal `c` matches: just `c` itself when
-/// `!icase`, otherwise the unicode (full) or legacy (uppercase) unfold set.
+/// Expand a literal into the sorted set of code points it matches.
 pub(crate) fn expand_code_point(c: u32, icase: bool, unicode: bool) -> Vec<u32> {
     if !icase {
-        vec![c]
-    } else if unicode {
-        unfold_char(c)
-    } else {
-        unfold_legacy_char(c)
+        return vec![c];
     }
+    let folded = fold_code_point(c, unicode);
+    let mut result = Vec::with_capacity(crate::insn::MAX_CHAR_SET_LENGTH);
+    // Each range adds a constant delta, so at most one character in it can
+    // map to folded. The source ranges are disjoint and in ascending order.
+    for range in fold_table(unicode) {
+        if range.transformed_to().contains(folded) {
+            let source = (folded as i32 - range.delta()) as u32;
+            if source != folded && range.apply(source) == folded {
+                result.push(source);
+            }
+        }
+    }
+    // Folding is idempotent, so the folded character itself also matches.
+    let pos = result.partition_point(|&cp| cp < folded);
+    result.insert(pos, folded);
+    result
 }
 
 /// Add to \p input every character that matches one of its characters
@@ -341,11 +277,7 @@ pub(crate) fn expand_code_point(c: u32, icase: bool, unicode: bool) -> Vec<u32> 
 /// without it, by the legacy Canonicalize, which maps to uppercase but never
 /// from a non-ASCII character to an ASCII one.
 pub fn add_icase_code_points(mut input: CodePointSet, unicode: bool) -> CodePointSet {
-    let table: &[FoldRange] = if unicode {
-        &FOLDS
-    } else {
-        &LEGACY_CANONICALIZE
-    };
+    let table = fold_table(unicode);
     let mut folded = input.clone();
     for iv in input.intervals() {
         fold_interval(table, *iv, &mut folded)
@@ -360,8 +292,8 @@ pub fn add_icase_code_points(mut input: CodePointSet, unicode: bool) -> CodePoin
 }
 
 pub(crate) enum PropertyEscapeKind {
-    CharacterClass(&'static [Interval]),
-    StringSet(&'static [&'static [u32]]),
+    CharacterClass(CodePointSet),
+    StringSet(Vec<CodePointString>),
 }
 
 #[derive(Debug, Copy, Clone)]
@@ -387,33 +319,46 @@ pub(crate) fn unicode_property_from_str(
     name: Option<UnicodePropertyName>,
     unicode_sets: bool,
 ) -> Option<PropertyEscapeKind> {
-    match name {
-        Some(UnicodePropertyName::GeneralCategory) => Some(PropertyEscapeKind::CharacterClass(
-            general_category_property_value_ranges(
-                &unicode_property_value_general_category_from_str(s)?,
-            ),
-        )),
-        Some(UnicodePropertyName::Script) => Some(PropertyEscapeKind::CharacterClass(
-            script_value_ranges(&unicode_property_value_script_from_str(s)?),
-        )),
-        Some(UnicodePropertyName::ScriptExtensions) => Some(PropertyEscapeKind::CharacterClass(
-            script_extensions_value_ranges(&unicode_property_value_script_from_str(s)?),
-        )),
+    let code_points = match name {
+        Some(UnicodePropertyName::GeneralCategory) => general_category_property_value_code_points(
+            unicode_property_value_general_category_from_str(s)?,
+        ),
+        Some(UnicodePropertyName::Script) => {
+            script_value_code_points(unicode_property_value_script_from_str(s)?)
+        }
+        Some(UnicodePropertyName::ScriptExtensions) => {
+            script_extensions_value_code_points(unicode_property_value_script_from_str(s)?)
+        }
         None => {
             if let Some(value) = unicode_property_binary_from_str(s) {
-                return Some(PropertyEscapeKind::CharacterClass(binary_property_ranges(
-                    &value,
-                )));
+                binary_property_code_points(value)
+            } else if unicode_sets && let Some(table) = string_property_sequences(s) {
+                return Some(PropertyEscapeKind::StringSet(sequences::strings(table)));
+            } else {
+                general_category_property_value_code_points(
+                    unicode_property_value_general_category_from_str(s)?,
+                )
             }
-            if unicode_sets && let Some(value) = unicode_string_property_from_str(s) {
-                return Some(PropertyEscapeKind::StringSet(string_property_sets(&value)));
-            }
-            Some(PropertyEscapeKind::CharacterClass(
-                general_category_property_value_ranges(
-                    &unicode_property_value_general_category_from_str(s)?,
-                ),
-            ))
         }
+    };
+    Some(PropertyEscapeKind::CharacterClass(code_points))
+}
+
+/// Return whether `c` has the ID_Start property.
+pub(crate) fn is_id_start(c: char) -> bool {
+    if c.is_ascii() {
+        c.is_ascii_alphabetic()
+    } else {
+        PROPERTY_MAP.contains(UnicodePropertyBinary::IDStart as u16, c.into())
+    }
+}
+
+/// Return whether `c` has the ID_Continue property.
+pub(crate) fn is_id_continue(c: char) -> bool {
+    if c.is_ascii() {
+        c.is_ascii_alphanumeric() || c == '_'
+    } else {
+        PROPERTY_MAP.contains(UnicodePropertyBinary::IDContinue as u16, c.into())
     }
 }
 
@@ -421,9 +366,30 @@ pub(crate) fn unicode_property_from_str(
 mod tests {
     use super::*;
     #[cfg(not(feature = "std"))]
-    use hashbrown::HashMap;
-    #[cfg(feature = "std")]
+    extern crate std;
     use std::collections::HashMap;
+
+    fn fold(c: u32) -> u32 {
+        fold_code_point(c, true)
+    }
+
+    fn canonicalize_legacy(c: u32) -> u32 {
+        fold_code_point(c, false)
+    }
+
+    #[test]
+    fn code_point_range_packing() {
+        for start in [0, 1, 0x1F3FB, 0xF_FEFE] {
+            for len in [1, 2, 255, 256] {
+                for client in [0, 1, 15] {
+                    let range = CodePointRange::from(start, len, client);
+                    assert_eq!(range.first(), start);
+                    assert_eq!(range.last(), start + len - 1);
+                    assert_eq!(range.client_bits(), client as u32);
+                }
+            }
+        }
+    }
 
     // Map from folded char to the chars that folded to it.
     // If an entry is missing, it means either nothing folds to the char,
@@ -500,7 +466,7 @@ mod tests {
     fn test_unfolds_refold() {
         for c in 0..=0x10FFFF {
             let fc = fold(c);
-            let unfolds = unfold_char(c);
+            let unfolds = expand_code_point(c, true, true);
             for uc in unfolds {
                 assert_eq!(fold(uc), fc);
             }
@@ -511,8 +477,7 @@ mod tests {
     fn test_unfold_chars() {
         let unfold_map = get_unfold_map();
         for c in 0..=0x10FFFF {
-            let mut unfolded = unfold_char(c);
-            unfolded.sort_unstable();
+            let unfolded = expand_code_point(c, true, true);
             let fc = fold(c);
             if let Some(expected) = unfold_map.get(&fc) {
                 // Explicit list of unfolds.
@@ -558,6 +523,7 @@ mod tests {
         // Every character in a nontrivial class, one at a time.
         for members in classes.values().filter(|m| m.len() > 1) {
             for &c in members {
+                assert_eq!(&expand_code_point(c, true, false), members, "{c:#x}");
                 assert_eq!(
                     add_icase_code_points(single(c), false),
                     expected(c, c),

@@ -92,6 +92,9 @@ fn test_syntax_errors() {
 
     test_1_error(r"\2(a)", "Invalid character escape");
     test_1_error("(?q:abc)", "Invalid group modifier");
+    test_1_error("(?ii:abc)", "Invalid group modifier");
+    test_1_error("(?m-m:abc)", "Invalid group modifier");
+    test_1_error("(?s--i:abc)", "Invalid group modifier");
 }
 
 #[test]
@@ -114,6 +117,30 @@ fn test_invalid_hex_escape() {
     // stray digit remains as a literal character.
     let re = regress::Regex::with_flags(r"\xg1", "").unwrap();
     assert!(re.find("xg1").is_some());
+}
+
+#[test]
+fn unicode_escapes_require_hex_digits() {
+    for pattern in [
+        r"\u+041",
+        r"\u{+41}",
+        r"\u{}",
+        r"\u{110000}",
+        r"\u{1000000000000000041}",
+        r"\u{41",
+    ] {
+        test_1_error(pattern, "Invalid unicode escape");
+    }
+
+    // Without u the malformed escape is an identity escape. The digits
+    // after it are still part of the pattern.
+    let re = regress::Regex::new(r"^\u123x\x4y$").unwrap();
+    assert!(re.find("u123xx4y").is_some());
+
+    // The plus is a quantifier on the identity escape.
+    let re = regress::Regex::new(r"^\u+041$").unwrap();
+    assert!(re.find("uu041").is_some());
+    assert!(re.find("A").is_none());
 }
 
 // Values above U+10FFFF are not code points, wherever they appear.
