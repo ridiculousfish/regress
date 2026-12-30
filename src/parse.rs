@@ -873,6 +873,10 @@ where
         if let Some(sep) = separator {
             let mut result = operand.into_class(icase);
             loop {
+                // ClassIntersection :: ClassSetOperand && [lookahead ≠ &] ClassSetOperand
+                if sep == '&' && self.peek() == Some(u32::from('&')) {
+                    return error("Unexpected character in class set intersection");
+                }
                 let rhs = self.consume_class_set_operand()?.into_class(icase);
                 if sep == '&' {
                     result.intersect(rhs);
@@ -1006,8 +1010,11 @@ where
                             }
                         }
                     }
-                    // ClassSetCharacter:: \b
-                    'b' => Ok(ClassSetCharacter(self.consume(cp))),
+                    // ClassSetCharacter :: \b, which is U+0008 BACKSPACE
+                    'b' => {
+                        self.consume('b');
+                        Ok(ClassSetCharacter(u32::from('\x08')))
+                    }
                     // ClassSetCharacter:: \ ClassSetReservedPunctuator
                     _ if Self::is_class_set_reserved_punctuator(cp) => {
                         Ok(ClassSetCharacter(self.consume(cp)))
@@ -1033,9 +1040,10 @@ where
                     return error("Incomplete class set escape");
                 };
                 match cp {
-                    // \b
+                    // \b, which is U+0008 BACKSPACE
                     0x62 /* b */ => {
-                        Ok(self.consume(cp))
+                        self.consume('b');
+                        Ok(u32::from('\x08'))
                     }
                     // \ ClassSetReservedPunctuator
                     _ if Self::is_class_set_reserved_punctuator(cp) => Ok(self.consume(cp)),
@@ -1044,14 +1052,13 @@ where
                 }
             }
             // [lookahead ∉ ClassSetReservedDoublePunctuator] SourceCharacter but not ClassSetSyntaxCharacter
-            0x28 /* ( */ | 0x29 /* ) */ | 0x7B /* { */ | 0x7D /* } */ | 0x2F /* / */
-            | 0x2D /* - */ | 0x7C /* | */ => error("Invalid class set character"),
+            0x28 /* ( */ | 0x29 /* ) */ | 0x5B /* [ */ | 0x5D /* ] */ | 0x7B /* { */
+            | 0x7D /* } */ | 0x2F /* / */ | 0x2D /* - */ | 0x7C /* | */ => error("Invalid class set character"),
             _ => {
-                if Self::is_class_set_reserved_double_punctuator(cp)
-                    && let Some(cp) = self.peek()
-                        && Self::is_class_set_reserved_double_punctuator(cp) {
-                            return error("Invalid class set character");
-                        }
+                // A double punctuator is the same character twice, like `&&`.
+                if Self::is_class_set_reserved_double_punctuator(cp) && self.peek() == Some(cp) {
+                    return error("Invalid class set character");
+                }
                 Ok(cp)
             }
         }

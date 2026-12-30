@@ -3484,3 +3484,90 @@ fn unicode_sets_properties_of_strings_are_disjoint() {
     }
     test_parse_fails_flags(r"\p{RGI_Emoji}", "u");
 }
+
+/// `\b` in a class is backspace.
+#[test]
+fn unicode_sets_class_backspace() {
+    test_with_configs(|tc| {
+        let regex = tc.compilef(r"^[\b]$", "v");
+        regex.test_succeeds("\x08");
+        regex.test_fails("b");
+
+        let regex = tc.compilef(r"^[^\b]$", "v");
+        regex.test_succeeds("b");
+        regex.test_fails("\x08");
+
+        let regex = tc.compilef(r"^[a\b]$", "v");
+        regex.test_succeeds("\x08");
+        regex.test_fails("b");
+
+        let regex = tc.compilef(r"^[\b-\n]$", "v");
+        regex.test_succeeds("\t");
+        regex.test_fails("b");
+
+        let regex = tc.compilef(r"^[[\0-\x1f]--\b]$", "v");
+        regex.test_succeeds("\t");
+        regex.test_fails("\x08");
+
+        let regex = tc.compilef(r"^[[\0-\x1f]&&\b]$", "v");
+        regex.test_succeeds("\x08");
+        regex.test_fails("\t");
+
+        let regex = tc.compilef(r"^[\q{\b|x\by}]$", "v");
+        regex.test_succeeds("\x08");
+        regex.test_succeeds("x\x08y");
+        regex.test_fails("b");
+        regex.test_fails("xby");
+    });
+}
+
+/// A reserved double punctuator is one character repeated; different punctuators may be adjacent.
+#[test]
+fn unicode_sets_adjacent_punctuators() {
+    const PUNCTUATORS: &str = "&!#$%*+,.:;<=>?@^`~";
+    test_with_configs(|tc| {
+        for a in PUNCTUATORS.chars() {
+            for b in PUNCTUATORS.chars().filter(|&b| b != a) {
+                // A leading `^` negates the class.
+                let regex = tc.compilef(&format!("^[x{a}{b}]$"), "v");
+                regex.test_succeeds(&a.to_string());
+                regex.test_succeeds(&b.to_string());
+                regex.test_fails("y");
+            }
+        }
+        tc.compilef(r"^[\q{,;}]$", "v").test_succeeds(",;");
+    });
+    for c in PUNCTUATORS.chars() {
+        test_parse_fails_flags(&format!("[x{c}{c}]"), "v");
+        test_parse_fails_flags(&format!(r"[\q{{{c}{c}}}]"), "v");
+    }
+}
+
+/// `[` and `]` must be escaped to be class members.
+#[test]
+fn unicode_sets_unescaped_brackets() {
+    for pattern in [
+        "[a--]]", "[a&&]]", "[a-]]", "[+--]]", r"[\q{[}]", r"[\q{]}]",
+    ] {
+        test_parse_fails_flags(pattern, "v");
+    }
+    test_with_configs(|tc| {
+        let regex = tc.compilef(r"^[\[\]\q{\[\]}]$", "v");
+        regex.test_succeeds("[");
+        regex.test_succeeds("]");
+        regex.test_succeeds("[]");
+    });
+}
+
+/// `&&` may not be followed by a third `&`, unless it is escaped.
+#[test]
+fn unicode_sets_triple_ampersand() {
+    for pattern in ["[a&&&]", "[a&&&b]", "[a&&b&&&]", "[&&&a]"] {
+        test_parse_fails_flags(pattern, "v");
+    }
+    test_with_configs(|tc| {
+        let regex = tc.compilef(r"^[[a\&]&&\&]$", "v");
+        regex.test_succeeds("&");
+        regex.test_fails("a");
+    });
+}
