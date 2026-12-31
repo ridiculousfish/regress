@@ -65,7 +65,8 @@ impl Flags {
     }
 
     /// Construct a Flags from a Unicode codepoints iterator, using JavaScript field names.
-    /// 'i' means to ignore case, 'm' means multiline, 'u' means unicode.
+    /// 'i' means to ignore case, 'm' means multiline, 's' means dot-all,
+    /// 'u' means unicode, 'v' means unicode sets.
     /// Note the 'g' flag implies a stateful regex and is not supported.
     /// Other flags are not implemented and are ignored.
     #[inline]

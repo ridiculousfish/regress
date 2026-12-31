@@ -13,6 +13,9 @@ readme = "README.md"
 members = ["regress-tool", "gen-unicode", "."]
 default-members = ["regress-tool", "."]
 
+[package.metadata.docs.rs]
+features = ["utf16"]
+
 [profile.release]
 
 [features]

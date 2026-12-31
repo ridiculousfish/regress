@@ -1,4 +1,4 @@
-These are perf results from 5/25/20, from [regex-performance](github.com/rust-leipzig/regex-performance.git).
+These are historical perf results from 5/25/20, from [regex-performance](https://github.com/rust-leipzig/regex-performance.git).
 
 ```
 '../3200.txt' loaded. (Length: 16013977 bytes)

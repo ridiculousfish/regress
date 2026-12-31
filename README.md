@@ -10,7 +10,7 @@ It's fast, Unicode-aware, has few dependencies, and has a big test suite. It mak
 
 ## Syntax
 
-regress targets the EcmaScript 2018 standard regexp syntax, including support for gnarly cases such as variable-width lookbehind assertions containing capture groups. Note that subsequent standard have mostly left regexp syntax untouched, with a few exceptions such as the 'v' flag, which is supported.
+regress targets the EcmaScript 2018 standard regexp syntax, including support for gnarly cases such as variable-width lookbehind assertions containing capture groups. It also supports later additions: the 'v' flag, duplicate named groups, and inline modifiers like `(?i:a)`.
 
 ### That darn 'u' flag
 

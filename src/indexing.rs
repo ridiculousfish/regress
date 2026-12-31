@@ -1020,7 +1020,7 @@ impl<'a> Utf16Input<'a> {
     ///
     /// Callers report matches at their actual start, including empty matches.
     /// This follows established engine behavior and the proposed correction to
-    /// RegExpBuiltinExec in https://github.com/tc39/ecma262/issues/128.
+    /// RegExpBuiltinExec in <https://github.com/tc39/ecma262/issues/128>.
     pub(crate) fn match_start(&self, offset: usize) -> usize {
         if self.is_inside_surrogate_pair(offset) {
             offset - 1
