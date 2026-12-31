@@ -1,4 +1,5 @@
 use crate::cursor::Direction;
+use crate::exec::{StepCounter, Unchecked, WALK_CHUNK};
 use crate::indexing::{ElementType, InputIndexer};
 use crate::types::BracketContents;
 use crate::unicodetables::nonascii_folds_to_ascii_word_char;
@@ -94,6 +95,31 @@ pub fn backref_icase<Input: InputIndexer, Dir: Direction>(
     orig_range: core::ops::Range<Input::Position>,
     pos: &mut Input::Position,
 ) -> bool {
+    compare_icase(input, dir, orig_range, pos, &mut Unchecked)
+}
+
+/// backref_icase for a checked search, which charges \p steps a chunk at a
+/// time, so that it is asked within a long comparison.
+/// \return false also if the search was told to stop.
+pub fn backref_icase_checked<Input: InputIndexer, Dir: Direction, S: StepCounter>(
+    input: &Input,
+    dir: Dir,
+    orig_range: core::ops::Range<Input::Position>,
+    pos: &mut Input::Position,
+    steps: &mut S,
+) -> bool {
+    compare_icase(input, dir, orig_range, pos, steps)
+}
+
+#[inline(always)]
+fn compare_icase<Input: InputIndexer, Dir: Direction, S: StepCounter>(
+    input: &Input,
+    dir: Dir,
+    orig_range: core::ops::Range<Input::Position>,
+    pos: &mut Input::Position,
+    steps: &mut S,
+) -> bool {
+    let mut compared = 0;
     let ref_input = input.subinput(orig_range);
     let mut ref_pos = if Dir::FORWARD {
         ref_input.left_end()
@@ -106,8 +132,18 @@ pub fn backref_icase<Input: InputIndexer, Dir: Direction>(
             matched = input.fold_equals(c1, c2)
         }
         if !matched {
+            let _ = steps.charge(compared);
             return false;
         }
+        if S::COUNTS {
+            compared += 1;
+            if compared == WALK_CHUNK {
+                compared = 0;
+                if steps.charge(WALK_CHUNK) {
+                    return false;
+                }
+            }
+        }
     }
-    true
+    !steps.charge(compared)
 }
