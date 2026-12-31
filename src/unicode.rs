@@ -1,5 +1,5 @@
-use crate::codepointset::{CodePointSet, CodePointString, Interval};
-use crate::sequences;
+use crate::codepointset::{CodePointSet, Interval};
+use crate::sequences::SequenceRange;
 use crate::unicodetables::{
     FOLDS, LEGACY_CANONICALIZE, PROPERTY_MAP, UnicodePropertyBinary, binary_property_code_points,
     general_category_property_value_code_points, script_extensions_value_code_points,
@@ -293,7 +293,8 @@ pub fn add_icase_code_points(mut input: CodePointSet, unicode: bool) -> CodePoin
 
 pub(crate) enum PropertyEscapeKind {
     CharacterClass(CodePointSet),
-    StringSet(Vec<CodePointString>),
+    /// The table of a property of strings. Expand it with `sequences::strings`.
+    StringSet(&'static [SequenceRange]),
 }
 
 #[derive(Debug, Copy, Clone)]
@@ -333,7 +334,7 @@ pub(crate) fn unicode_property_from_str(
             if let Some(value) = unicode_property_binary_from_str(s) {
                 binary_property_code_points(value)
             } else if unicode_sets && let Some(table) = string_property_sequences(s) {
-                return Some(PropertyEscapeKind::StringSet(sequences::strings(table)));
+                return Some(PropertyEscapeKind::StringSet(table));
             } else {
                 general_category_property_value_code_points(
                     unicode_property_value_general_category_from_str(s)?,

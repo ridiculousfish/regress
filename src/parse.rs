@@ -4,7 +4,7 @@ use crate::{
     api, charclasses,
     codepointset::{CODE_POINT_MAX, CodePoint, CodePointSet, CodePointString, Interval},
     insn::MAX_CHAR_SET_LENGTH,
-    ir,
+    ir, sequences,
     types::{
         BracketContents, CaptureGroupID, CaptureGroupName, MAX_CAPTURE_GROUPS, MAX_LOOPS,
         MAX_NESTING_DEPTH,
@@ -1005,7 +1005,8 @@ where
                                 Ok(Class(ClassSet::from_codepoints(cps)))
                             }
                             PropertyEscapeKind::StringSet(_) if negate => error("Invalid character escape"),
-                            PropertyEscapeKind::StringSet(strings) => {
+                            PropertyEscapeKind::StringSet(table) => {
+                                let strings = sequences::strings(table);
                                 Ok(Class(ClassSet::from_strings(strings, self.flags.icase)))
                             }
                         }
@@ -1317,7 +1318,8 @@ where
                     }
                     PropertyEscapeKind::StringSet(_) if negate => error("Invalid character escape"),
                     // Longest first, as in a class.
-                    PropertyEscapeKind::StringSet(strings) => {
+                    PropertyEscapeKind::StringSet(table) => {
+                        let strings = sequences::strings(table);
                         let icase = self.flags.icase;
                         Ok(ClassSet::from_strings(strings, icase).node(icase, false))
                     }
