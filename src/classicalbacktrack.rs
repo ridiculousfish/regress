@@ -1204,10 +1204,17 @@ impl<Input: InputIndexer> BacktrackExecutor<'_, Input> {
             gd.start = None;
             gd.end = None;
         }
+        // Cloning an empty boxed slice is surprisingly expensive due to inlining failures.
+        // Optimize the common case of no group names.
+        let group_names = if self.matcher.re.group_names.is_empty() {
+            Box::default()
+        } else {
+            self.matcher.re.group_names.clone()
+        };
         Match {
             range: self.input.pos_to_offset(start)..self.input.pos_to_offset(end),
             captures,
-            group_names: self.matcher.re.group_names.clone(),
+            group_names,
         }
     }
 
