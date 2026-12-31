@@ -635,7 +635,8 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         dir: Dir,
         base: usize,
     ) -> bool {
-        while let Some(bt) = self.bts[base..].last_mut() {
+        while self.bts.len() > base {
+            let bt = self.bts.last_mut().unwrap();
             match bt {
                 BacktrackInsn::SetPosition {
                     ip: saved_ip,
