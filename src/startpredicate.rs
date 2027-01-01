@@ -350,10 +350,80 @@ mod units {
         }
     }
 
+    /// The literal runs of code units that every match of a regex contains.
+    #[derive(Default)]
+    struct NeededUnits {
+        /// The run being collected, which the next char extends.
+        run: Vec<u16>,
+
+        /// The longest finished run.
+        longest: Vec<u16>,
+    }
+
+    impl NeededUnits {
+        /// End the run: other characters may follow it.
+        fn finish_run(&mut self) {
+            if self.run.len() > self.longest.len() {
+                core::mem::swap(&mut self.run, &mut self.longest);
+            }
+            self.run.clear();
+        }
+
+        /// Add the units that \p n always consumes.
+        fn add(&mut self, n: &Node) {
+            match n {
+                // A case-insensitive char with variants is a CharSet instead.
+                Node::Char { c } => push_units(*c, &mut self.run),
+
+                Node::Cat(nodes) => nodes.iter().for_each(|n| self.add(n)),
+
+                Node::CaptureGroup { contents, .. } => self.add(contents),
+
+                // These consume nothing, so the run goes on. What a lookaround
+                // reads may lie outside of the match.
+                Node::Empty
+                | Node::Goal
+                | Node::Anchor { .. }
+                | Node::WordBoundary { .. }
+                | Node::LookaroundAssertion { .. } => {}
+
+                // The body matches once at least, next to other iterations.
+                Node::Loop { loopee, quant, .. } | Node::Loop1CharBody { loopee, quant } => {
+                    self.finish_run();
+                    if quant.min > 0 {
+                        self.add(loopee);
+                        self.finish_run();
+                    }
+                }
+
+                Node::ByteSequence(..)
+                | Node::ByteSet(..)
+                | Node::CharSet(..)
+                | Node::Bracket(..)
+                | Node::MatchAny
+                | Node::MatchAnyExceptLineTerminator
+                | Node::BackRef { .. }
+                | Node::StringSet { .. }
+                | Node::Alt(..) => self.finish_run(),
+            }
+        }
+    }
+
+    /// \return the longest run of code units found to be in every match of \p n.
+    fn needed_units(n: &Node) -> Vec<u16> {
+        let mut needed = NeededUnits::default();
+        needed.add(n);
+        needed.finish_run();
+        needed.longest
+    }
+
     /// \return the code unit start predicate for a Regex.
     pub fn predicate_for_re(re: &ir::Regex) -> UnitStartPredicate {
         match compute(&re.node).unwrap_or(Units::Arbitrary) {
-            Units::Arbitrary => UnitStartPredicate::Arbitrary,
+            Units::Arbitrary => match needed_units(&re.node) {
+                units if units.is_empty() => UnitStartPredicate::Arbitrary,
+                units => UnitStartPredicate::Contains(units.into_boxed_slice()),
+            },
             Units::Sequence(seq) if seq.len() == 1 => UnitStartPredicate::UnitSet1([seq[0]]),
             Units::Sequence(seq) => UnitStartPredicate::UnitSeq(seq.into_boxed_slice()),
             Units::Set(units) => match *units.as_slice() {
@@ -471,6 +541,42 @@ mod units {
         }
 
         #[test]
+        fn needed_units() {
+            use UnitStartPredicate::*;
+            let contains = |s: &str| Contains(s.encode_utf16().collect());
+            assert_eq!(predicate(r"\S+\.csv", ""), contains(".csv"));
+            assert_eq!(predicate(r"(?:x|)(ab)(c)", ""), contains("abc"));
+            assert_eq!(predicate(r"[^a]*b\bc$d", ""), contains("bcd"));
+            assert_eq!(predicate(r"\p{L}a😀", "u"), contains("a😀"));
+            // The optimizer unrolls the first loop, but not the second.
+            assert_eq!(predicate(r".ab(?:cde)+f", ""), contains("abcde"));
+            assert_eq!(predicate(r".a(?:b[^c]de){9,}f", ""), contains("de"));
+            assert_eq!(predicate(r".a(?=xyz)b", ""), contains("ab"));
+            assert_eq!(predicate(r"(?<=xyz).a", ""), contains("a"));
+            assert_eq!(predicate(r".(?:a-1|b)", "i"), Arbitrary);
+            assert_eq!(predicate(r".a-1b", "i"), contains("-1"));
+
+            // Text that only some matches contain.
+            assert_eq!(predicate(r".abc|d", ""), Arbitrary);
+            assert_eq!(predicate(r".(?:abc|d)", ""), Arbitrary);
+            assert_eq!(predicate(r".(?:abc)?", ""), Arbitrary);
+            assert_eq!(predicate(r".(?:abc)*", ""), Arbitrary);
+            assert_eq!(predicate(r".(?:abc){0}", ""), Arbitrary);
+            assert_eq!(predicate(r".a(?:x)?b", ""), contains("a"));
+            assert_eq!(predicate(r".a(?:x|y)b", ""), contains("a"));
+            assert_eq!(predicate(r"(.)a\1b", ""), contains("a"));
+
+            // Text around a match, or that must be absent.
+            assert_eq!(predicate(r".(?=abc)", ""), Arbitrary);
+            assert_eq!(predicate(r".(?!abc)", ""), Arbitrary);
+            assert_eq!(predicate(r"(?<=abc).", ""), Arbitrary);
+            assert_eq!(predicate(r"(?<!abc).", ""), Arbitrary);
+
+            // Text with case variants.
+            assert_eq!(predicate(r".abc", "i"), Arbitrary);
+        }
+
+        #[test]
         fn predicates_never_hide_a_match() {
             let patterns = [
                 "abc",
@@ -502,6 +608,22 @@ mod units {
                 "\\uDE00",
                 "\\uD83D\\uDE00",
                 "a\\uDE00",
+                ".ab",
+                "[^a]*b",
+                "[^b]b(?:ab|c)?",
+                ".?a(?:b|c)x",
+                "[^a](?:ab)+",
+                "[^a](?:ab)*",
+                "(.)a\\1b",
+                ".(?:ab|c)x",
+                "(?<=ab)[^a]b",
+                "(?<!b).*?c",
+                "(?<=(.b)).\\1",
+                ".(?=ab)",
+                "(?:|a)😀",
+                "[^a]\\uD83D",
+                "[^a]\\uDE00",
+                "[^a]\\uD83D(?:)\\uDE00",
                 "[\\uDC00-\\uDFFF]",
                 "[\\uD800-\\uDBFF]a",
                 "\\u{1F600}",
@@ -510,7 +632,7 @@ mod units {
                 0x61, 0x62, 0x63, 0x6B, 0x4B, 0x73, 0x78, 0x27, 0x20, 0xE9, 0xDF, 0x212A, 0xD83D,
                 0xDE00, 0xDE02, 0xDC00,
             ];
-            let mut texts: Vec<Vec<u16>> = ["", "abc", "a😀b😃", "xxabdabc kK\u{212A}"]
+            let mut texts: Vec<Vec<u16>> = ["", "abc", "a😀b😃", "xxabdabc kK\u{212A}", "cacb xcx"]
                 .iter()
                 .map(|s| s.encode_utf16().collect())
                 .collect();

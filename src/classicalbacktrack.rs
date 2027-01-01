@@ -1202,6 +1202,9 @@ impl<Input: InputIndexer> BacktrackExecutor<'_, Input> {
                 UnitStartPredicate::Arbitrary => {
                     self.find_with_prefix_search(pos, &bytesearch::EmptyString {})
                 }
+                UnitStartPredicate::Contains(units) => {
+                    self.find_containing(pos, &bytesearch::UnitSequence::new(units))
+                }
                 UnitStartPredicate::UnitSet1(units) => self.find_with_unit_search(pos, units),
                 UnitStartPredicate::UnitSet2(units) => self.find_with_unit_search(pos, units),
                 UnitStartPredicate::UnitSet3(units) => self.find_with_unit_search(pos, units),
@@ -1270,6 +1273,37 @@ impl<Input: InputIndexer> BacktrackExecutor<'_, Input> {
         loop {
             // Find the next start location, or None if none.
             pos = inp.find_units(pos, unit_search)?;
+            if let Some(end) = self.matcher.try_at_pos(inp, 0, pos, Forward::new()) {
+                return Some(pos..end);
+            }
+            // Abort the match if the budget was exhausted, as we don't know if
+            // this position may have matched.
+            if self.matcher.budget_exhausted {
+                return None;
+            }
+            // Didn't find it at this position, try the next one.
+            pos = inp.next_right_pos(pos)?;
+        }
+    }
+
+    /// \return the next match, trying every position from which \p needed still
+    /// occurs in the text: a match contains it, so one cannot start after its
+    /// last occurrence.
+    #[cfg(feature = "utf16")]
+    fn find_containing(
+        &mut self,
+        mut pos: Input::Position,
+        needed: &bytesearch::UnitSequence,
+    ) -> Option<Range<Input::Position>> {
+        let inp = self.input;
+        // The first position is tried at once, so that dense matches cost no scan.
+        let mut next_needed = pos;
+        loop {
+            // Search again only after passing the last occurrence found, so that
+            // the text is scanned once, not once for each position.
+            if pos > next_needed {
+                next_needed = inp.find_units(pos, needed)?;
+            }
             if let Some(end) = self.matcher.try_at_pos(inp, 0, pos, Forward::new()) {
                 return Some(pos..end);
             }
