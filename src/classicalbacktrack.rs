@@ -18,7 +18,7 @@ use crate::scm::SingleCharMatcher;
 use crate::types::{
     CaptureGroupID, GroupData, IP, Loop1CharID, LoopData, LoopID, MAX_CAPTURE_GROUPS,
 };
-use crate::util::DebugCheckIndex;
+use crate::util::{DebugCheckIndex, cold_path};
 #[cfg(not(feature = "std"))]
 use alloc::{boxed::Box, vec::Vec};
 use core::ops::Range;
@@ -235,7 +235,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                     entry: loop_data.entry,
                 });
             } else {
-                core::hint::cold_path();
+                cold_path();
                 // Unwinding pops the PrevLoopIteration first (count 1 -> 0,
                 // entry restored), then restores the old count.
                 bts.push(BacktrackInsn::SetLoopIters {
@@ -526,7 +526,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
             if left == 0 || span < n {
                 return Some(end);
             }
-            core::hint::cold_path();
+            cold_path();
             n = left.min(LOOP1CHAR_CHUNK_ITERS);
             start = end;
             (_, end) = Self::with_scm_loop_impl(self.re, input, start, 0, n, dir, ip)?;
@@ -661,6 +661,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                     self.bts.pop();
                 }
                 &mut BacktrackInsn::SetLoopIters { id, iters } => {
+                    cold_path();
                     self.s.loops.mat(id as usize).iters = iters;
                     self.bts.pop();
                 }

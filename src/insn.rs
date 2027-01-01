@@ -373,7 +373,7 @@ impl CompiledRegex {
     /// \return the bounds at \p id in `large_loop_bounds`.
     #[inline(always)]
     fn large_loop_bounds(&self, id: LargeLoopBoundsID) -> LoopBounds {
-        core::hint::cold_path();
+        crate::util::cold_path();
         *self.large_loop_bounds.iat(id as usize)
     }
 

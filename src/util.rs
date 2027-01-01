@@ -7,6 +7,12 @@ use core::cmp::Ordering;
 use core::ops::{Index, IndexMut};
 use core::slice::SliceIndex;
 
+/// Mark the calling path as unlikely.
+/// This stands in for `core::hint::cold_path`, which requires Rust 1.95.
+#[cold]
+#[inline(always)]
+pub fn cold_path() {}
+
 // A macro which expresses either checked or unchecked reachability, depending on prohibit-unsafe.
 macro_rules! rs_unreachable {
     () => {{
