@@ -21,6 +21,17 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo check --verbose
 
+  msrv:
+    name: Check (minimum Rust version)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.88.0
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check -p regress --verbose
+      - run: cargo check -p regress --features "utf16,index-positions,prohibit-unsafe" --verbose
+      - run: cargo check -p regress --no-default-features --features "alloc" --verbose
+
   test:
     name: Test Suite
     strategy:
