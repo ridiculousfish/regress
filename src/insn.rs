@@ -325,6 +325,9 @@ pub enum UnitStartPredicate {
 
     /// Look for a code unit below 0x100 which matches the bitmap.
     Latin1Bracket(ByteBitmap),
+
+    /// May start anywhere, but every match contains these code units in a row.
+    Contains(Box<[u16]>),
 }
 
 #[derive(Debug, Clone)]
